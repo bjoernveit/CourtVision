@@ -543,9 +543,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Main Split Workbench: Left (Video + Timeline + Quick Tagger) | Right (Shot Chart + Timeline List) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        <div className="xl:col-span-7 space-y-4">
+      {/* Upper Workbench: Left (Video + Scrubber) | Right (Input Panel QuickTagger) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 space-y-3">
           <YouTubePlayer
             ref={playerRef}
             videoId={game.youtubeVideoId}
@@ -577,7 +577,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             onSeek={handleSeek}
             onSelectEvent={handleSelectEvent}
           />
+        </div>
 
+        <div className="lg:col-span-5">
           <QuickTagger
             game={game}
             playersById={playersById}
@@ -608,51 +610,119 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             onAddTurnoverReason={onAddTurnoverReason}
           />
         </div>
+      </div>
 
-        <div className="xl:col-span-5 space-y-4">
-          {/* View Toggle for Shot Chart / Play-by-Play */}
-          <div className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setRightTab('both')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                  rightTab === 'both'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Kombi-Ansicht
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightTab('shotchart')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                  rightTab === 'shotchart'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Shot Chart
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightTab('timeline')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                  rightTab === 'timeline'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Nur Zeitleiste
-              </button>
-            </div>
-            {loadingEvents && (
-              <span className="text-xs text-slate-400 pr-2">Lade Aktionen...</span>
-            )}
+      {/* Lower Section: Zeitliste & Shot Chart unter dem Video */}
+      <div className="space-y-4">
+        {/* View Toggle for Shot Chart / Play-by-Play */}
+        <div className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setRightTab('both')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                rightTab === 'both'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Kombi-Ansicht
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('shotchart')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                rightTab === 'shotchart'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Shot Chart
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('timeline')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                rightTab === 'timeline'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Nur Zeitliste
+            </button>
           </div>
+          {loadingEvents && (
+            <span className="text-xs text-slate-400 pr-2">Lade Aktionen...</span>
+          )}
+        </div>
 
-          {(rightTab === 'both' || rightTab === 'shotchart') && (
+        {rightTab === 'both' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-5">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold font-display text-slate-100">
+                    Shot Chart (interaktiv)
+                  </h3>
+                  <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                    {(['all', 'home', 'away'] as const).map((side) => (
+                      <button
+                        key={side}
+                        type="button"
+                        onClick={() => setFilter({ ...filter, teamSide: side })}
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          filter.teamSide === side
+                            ? 'bg-slate-800 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {side === 'all'
+                          ? 'Beide'
+                          : side === 'home'
+                          ? game.homeTeamName
+                          : game.awayTeamName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <ShotChart
+                  events={filteredEvents}
+                  playersById={playersById}
+                  homeColor={game.homeTeamColor}
+                  awayColor={game.awayTeamColor}
+                  interactive
+                  pendingShot={pendingShot}
+                  onSelectCourtLocation={handleSelectCourtLocation}
+                  onSelectShotEvent={handleSelectEvent}
+                  compact
+                />
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <EventTimelineList
+                game={game}
+                events={events}
+                filteredEvents={filteredEvents}
+                playersById={playersById}
+                customStats={customStats}
+                shotClassifications={shotClassifications}
+                turnoverReasons={settings.turnoverReasons}
+                filter={filter}
+                activeEventId={activeEventId}
+                onFilterChange={setFilter}
+                onResetFilter={handleResetFilter}
+                onSelectEvent={handleSelectEvent}
+                onUpdateEvent={onUpdateEvent}
+                onDeleteEvent={onDeleteEvent}
+              />
+            </div>
+          </div>
+        )}
+
+        {rightTab === 'shotchart' && (
+          <div className="max-w-2xl mx-auto">
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold font-display text-slate-100">
@@ -689,30 +759,30 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 pendingShot={pendingShot}
                 onSelectCourtLocation={handleSelectCourtLocation}
                 onSelectShotEvent={handleSelectEvent}
-                compact={rightTab === 'both'}
+                compact={false}
               />
             </div>
-          )}
+          </div>
+        )}
 
-          {(rightTab === 'both' || rightTab === 'timeline') && (
-            <EventTimelineList
-              game={game}
-              events={events}
-              filteredEvents={filteredEvents}
-              playersById={playersById}
-              customStats={customStats}
-              shotClassifications={shotClassifications}
-              turnoverReasons={settings.turnoverReasons}
-              filter={filter}
-              activeEventId={activeEventId}
-              onFilterChange={setFilter}
-              onResetFilter={handleResetFilter}
-              onSelectEvent={handleSelectEvent}
-              onUpdateEvent={onUpdateEvent}
-              onDeleteEvent={onDeleteEvent}
-            />
-          )}
-        </div>
+        {rightTab === 'timeline' && (
+          <EventTimelineList
+            game={game}
+            events={events}
+            filteredEvents={filteredEvents}
+            playersById={playersById}
+            customStats={customStats}
+            shotClassifications={shotClassifications}
+            turnoverReasons={settings.turnoverReasons}
+            filter={filter}
+            activeEventId={activeEventId}
+            onFilterChange={setFilter}
+            onResetFilter={handleResetFilter}
+            onSelectEvent={handleSelectEvent}
+            onUpdateEvent={onUpdateEvent}
+            onDeleteEvent={onDeleteEvent}
+          />
+        )}
       </div>
 
       {/* Live Box Score Section */}

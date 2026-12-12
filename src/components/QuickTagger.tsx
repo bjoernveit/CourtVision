@@ -629,12 +629,12 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
 
       {/* Primary Basketball Stat Grid */}
       <div className="space-y-2">
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+          <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-6 gap-1.5">
             <button
               type="button"
               disabled={busy}
               onClick={() => handleAction('shot_made_2')}
-              className="py-2 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="py-2 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap text-center"
             >
               2PT +
             </button>
@@ -642,7 +642,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
               type="button"
               disabled={busy}
               onClick={() => handleAction('shot_miss_2')}
-              className="py-2 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="py-2 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap text-center"
             >
               2PT -
             </button>
@@ -650,7 +650,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
               type="button"
               disabled={busy}
               onClick={() => handleAction('shot_made_3')}
-              className="py-2 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="py-2 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap text-center"
             >
               3PT +
             </button>
@@ -658,7 +658,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
               type="button"
               disabled={busy}
               onClick={() => handleAction('shot_miss_3')}
-              className="py-2 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="py-2 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap text-center"
             >
               3PT -
             </button>
@@ -666,7 +666,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
               type="button"
               disabled={busy}
               onClick={() => handleAction('ft_made')}
-              className="py-2 px-2 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-medium transition-colors whitespace-nowrap"
+              className="py-2 px-2 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-medium transition-colors whitespace-nowrap text-center"
             >
               FT +
             </button>
@@ -674,13 +674,13 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
               type="button"
               disabled={busy}
               onClick={() => handleAction('ft_miss')}
-              className="py-2 px-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 text-xs font-medium transition-colors whitespace-nowrap"
+              className="py-2 px-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 text-xs font-medium transition-colors whitespace-nowrap text-center"
             >
               FT -
             </button>
           </div>
 
-          <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+          <div className="grid grid-cols-4 sm:grid-cols-8 lg:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-8 gap-1.5">
             <button
               type="button"
               disabled={busy}
