@@ -644,61 +644,6 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         </div>
       )}
 
-      {/* Player Selector */}
-      {teamSide !== 'neutral' && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>
-              {activeTrackingMode === 'team_only'
-                ? 'Teamerfassung aktiv (keine Einzelspieler für dieses Team)'
-                : 'Spieler auswählen'}
-            </span>
-            {activeTrackingMode === 'players' && activePlayers.length === 0 && (
-              <span className="text-amber-400">Keine Spieler im Kader hinterlegt</span>
-            )}
-          </div>
-          {activeTrackingMode === 'players' && (
-            <div className="flex flex-wrap gap-1.5">
-              {activePlayers.map((p) => {
-                const selected = selectedPlayerId === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => onSelectPlayerId(p.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors whitespace-nowrap shrink-0 ${
-                      selected
-                        ? 'bg-orange-500 border-orange-400 text-white font-semibold'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    <span
-                      className={`font-mono mr-1.5 ${
-                        selected ? 'text-orange-100' : 'text-orange-400'
-                      }`}
-                    >
-                      #{p.jerseyNumber || '–'}
-                    </span>
-                    <span>{p.name}</span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => onSelectPlayerId('__team__')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors whitespace-nowrap shrink-0 ${
-                  selectedPlayerId === '__team__' || !selectedPlayerId
-                    ? 'bg-slate-700 border-slate-500 text-white font-medium'
-                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Team-Aktion
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Primary Basketball Stat Grid */}
       {teamSide !== 'neutral' && (
         <div className="space-y-2">
