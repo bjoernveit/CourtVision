@@ -1,0 +1,233 @@
+import type { EventType, Quarter, UserSettings } from '../types/basketball';
+
+/**
+ * Limits matching firebase-blueprint.json verbatim so client validation
+ * stays 100% synchronized with firestore.rules.
+ */
+export const LIMITS = {
+  ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
+  HEX_COLOR_PATTERN: /^#[0-9a-fA-F]{6}$/,
+  PLAYER_NAME_MAX: 80,
+  JERSEY_MAX: 6,
+  NOTES_MAX: 300,
+  TEAM_NAME_MAX: 80,
+  TEAM_SHORT_MAX: 8,
+  SEASON_MAX: 40,
+  TEAM_PLAYERS_MAX: 30,
+  GAME_PLAYERS_MAX: 25,
+  CUSTOM_STAT_CODE_MAX: 12,
+  CUSTOM_STAT_LABEL_MAX: 60,
+  GAME_TITLE_MAX: 120,
+  GAME_COMPETITION_MAX: 60,
+  GAME_NOTES_MAX: 1000,
+  YOUTUBE_URL_MAX: 300,
+  EVENT_TAGS_MAX: 10,
+  PLAY_TAGS_MAX: 40,
+  PLAY_TAG_LENGTH_MAX: 40,
+  TURNOVER_REASONS_MAX: 30,
+  TURNOVER_REASON_LENGTH_MAX: 50,
+  SHOT_CLASS_GROUP_MAX: 40,
+  SHOT_CLASS_LABEL_MAX: 50,
+  EVENT_SHOT_CLASS_MAX: 15,
+  EVENT_NOTE_MAX: 240,
+  TIMESTAMP_MAX_SEC: 36000,
+};
+
+export const DEFAULT_PLAY_TAGS: string[] = [
+  'Pick & Roll',
+  'Fastbreak',
+  'Zone Defense',
+  'ATO',
+  'Press Defense',
+  'Box Out',
+  'Highlight',
+];
+
+export const DEFAULT_TURNOVER_REASONS: string[] = [
+  'Fehlpass',
+  'Pass abgefangen / Steal',
+  'Schrittfehler',
+  'Dribbling-Fehler / Ballverlust',
+  'Offensiv-Foul',
+  'Aus / Seitenaus',
+  'Zeitregel (3s/5s/8s/24s)',
+  'Rückspiel',
+  'Fangfehler / Missverständnis',
+];
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  playTags: DEFAULT_PLAY_TAGS,
+  turnoverReasons: DEFAULT_TURNOVER_REASONS,
+  defaultPreRollSec: 10,
+  seekStepSec: 5,
+  enableFollowUpPrompts: true,
+  autoKeepShotClassifications: false,
+  defaultHomeTrackingMode: 'players',
+  defaultAwayTrackingMode: 'team_only',
+};
+
+export const DEFAULT_SHOT_CLASSIFICATIONS: Array<{
+  group: string;
+  label: string;
+  color: string;
+  sortOrder: number;
+}> = [
+  { group: 'Wurfart', label: 'Catch & Shoot', color: '#38bdf8', sortOrder: 10 },
+  { group: 'Wurfart', label: 'Pull-Up', color: '#38bdf8', sortOrder: 20 },
+  { group: 'Wurfart', label: 'Layup / Korbleger', color: '#38bdf8', sortOrder: 30 },
+  { group: 'Wurfart', label: 'Floater', color: '#38bdf8', sortOrder: 40 },
+  { group: 'Wurfart', label: 'Stepback', color: '#38bdf8', sortOrder: 50 },
+  { group: 'Wurfart', label: 'Putback', color: '#38bdf8', sortOrder: 60 },
+  { group: 'Verteidigung', label: 'Offen', color: '#10b981', sortOrder: 70 },
+  { group: 'Verteidigung', label: 'Contested / Bedrängt', color: '#f59e0b', sortOrder: 80 },
+  { group: 'Verteidigung', label: 'Stark bedrängt', color: '#f43f5e', sortOrder: 90 },
+  { group: 'Entstehung', label: 'Nach Pick & Roll', color: '#a78bfa', sortOrder: 100 },
+  { group: 'Entstehung', label: 'Transition', color: '#a78bfa', sortOrder: 110 },
+  { group: 'Entstehung', label: 'Off-Ball Screen', color: '#a78bfa', sortOrder: 120 },
+];
+
+export function sanitizeString(val: string, maxLen: number): string {
+  return val.trim().slice(0, maxLen);
+}
+
+export function sanitizeHexColor(val: string, fallback = '#f97316'): string {
+  const trimmed = val.trim();
+  return LIMITS.HEX_COLOR_PATTERN.test(trimmed) ? trimmed : fallback;
+}
+
+export function generateSafeId(prefix = 'id'): string {
+  const random =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : Math.random().toString(36).slice(2, 14);
+  return `${prefix}_${Date.now().toString(36)}_${random}`;
+}
+
+/**
+ * Extracts a 11-char (or up to 32-char safe) YouTube video ID from any standard YouTube URL:
+ * - https://www.youtube.com/watch?v=VIDEO_ID
+ * - https://youtu.be/VIDEO_ID
+ * - https://www.youtube.com/live/VIDEO_ID
+ * - https://www.youtube.com/embed/VIDEO_ID
+ * - https://www.youtube.com/shorts/VIDEO_ID
+ * - or raw video ID
+ */
+export function extractYouTubeVideoId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  try {
+    const normalized = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
+    const url = new URL(normalized);
+    const host = url.hostname.replace(/^www\./, '').toLowerCase();
+
+    if (host === 'youtu.be') {
+      const seg = url.pathname.split('/').filter(Boolean)[0];
+      if (seg && LIMITS.ID_PATTERN.test(seg) && seg.length <= 32) return seg;
+    }
+
+    if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
+      const vParam = url.searchParams.get('v');
+      if (vParam && LIMITS.ID_PATTERN.test(vParam) && vParam.length <= 32) {
+        return vParam;
+      }
+      const parts = url.pathname.split('/').filter(Boolean);
+      const markerIdx = parts.findIndex((p) => ['embed', 'live', 'shorts', 'v'].includes(p));
+      if (markerIdx !== -1 && parts[markerIdx + 1]) {
+        const candidate = parts[markerIdx + 1];
+        if (LIMITS.ID_PATTERN.test(candidate) && candidate.length <= 32) {
+          return candidate;
+        }
+      }
+    }
+  } catch {
+    // Fallback regex
+  }
+
+  const match = trimmed.match(/(?:v=|\/embed\/|\/live\/|\/shorts\/|youtu\.be\/)([a-zA-Z0-9_-]{6,32})/);
+  return match ? match[1] : null;
+}
+
+export function formatVideoTime(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) {
+    return `${hrs}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
+/**
+ * Determines whether normalized half-court coordinates (0..100, 0..100)
+ * correspond to a 3-point shot or a 2-point shot based on FIBA court proportions.
+ *
+ * Half-court viewBox: width 150 (15m), height 140 (14m).
+ * Hoop center is at x=50% (7.5m), y = 1.575 / 14 = 11.25% from baseline top.
+ * 3PT arc radius is 6.75m -> in X: 45%, in Y: 48.2%.
+ * Corner 3PT lines are at 0.9m from sidelines -> x < 6% or x > 94%.
+ */
+export function isThreePointCoordinate(shotX: number, shotY: number): boolean {
+  if (shotX < 0 || shotY < 0) return false;
+  // Convert percentage coordinates back to meters (15m wide x 14m deep half-court)
+  const xm = (shotX / 100) * 15;
+  const ym = (shotY / 100) * 14;
+  const hoopX = 7.5;
+  const hoopY = 1.575;
+
+  // Corner 3 straight sideline zones (y <= 2.99m, x <= 0.9m or x >= 14.1m)
+  if (ym <= 2.99) {
+    return xm <= 0.9 || xm >= 14.1;
+  }
+
+  const dx = xm - hoopX;
+  const dy = ym - hoopY;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+  return dist >= 6.75;
+}
+
+export function getShotZoneLabel(shotX: number, shotY: number): string {
+  if (shotX < 0 || shotY < 0) return 'Unbekannt';
+  const xm = (shotX / 100) * 15;
+  const ym = (shotY / 100) * 14;
+  const dx = xm - 7.5;
+  const dy = ym - 1.575;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+
+  if (isThreePointCoordinate(shotX, shotY)) {
+    if (ym <= 3.2) return xm < 7.5 ? 'Corner 3 Links' : 'Corner 3 Rechts';
+    if (Math.abs(dx) <= 2.8) return 'Top of Key 3';
+    return dx < 0 ? 'Wing 3 Links' : 'Wing 3 Rechts';
+  }
+  if (dist <= 2.4 && ym <= 5.8) return 'Zone / Korbnähe';
+  if (xm >= 5.05 && xm <= 9.95 && ym <= 5.8) return 'Paint / Mitteldistanz';
+  return 'Mitteldistanz';
+}
+
+export const EVENT_TYPE_LABELS: Record<EventType, { short: string; label: string; color: string }> = {
+  shot_made_2: { short: '2PT+', label: '2er Treffer', color: '#10b981' },
+  shot_miss_2: { short: '2PT-', label: '2er Fehlwurf', color: '#f43f5e' },
+  shot_made_3: { short: '3PT+', label: '3er Treffer', color: '#10b981' },
+  shot_miss_3: { short: '3PT-', label: '3er Fehlwurf', color: '#f43f5e' },
+  ft_made: { short: 'FT+', label: 'Freiwurf Treffer', color: '#34d399' },
+  ft_miss: { short: 'FT-', label: 'Freiwurf Fehlwurf', color: '#fb7185' },
+  assist: { short: 'AST', label: 'Assist', color: '#38bdf8' },
+  rebound_off: { short: 'OREB', label: 'Offensiv-Rebound', color: '#f59e0b' },
+  rebound_def: { short: 'DREB', label: 'Defensiv-Rebound', color: '#60a5fa' },
+  turnover: { short: 'TOV', label: 'Turnover', color: '#ef4444' },
+  steal: { short: 'STL', label: 'Steal', color: '#22d3ee' },
+  block: { short: 'BLK', label: 'Block', color: '#a78bfa' },
+  foul: { short: 'PF', label: 'Foul', color: '#fb923c' },
+  foul_offensive: { short: 'OF', label: 'Offensiv-Foul', color: '#f97316' },
+  foul_drawn: { short: 'FD', label: 'Foul gezogen', color: '#34d399' },
+  custom_stat: { short: 'STAT', label: 'Eigene Statistik', color: '#c084fc' },
+  video_tag: { short: 'TAG', label: 'Video-Tag', color: '#94a3b8' },
+};
+
+export const QUARTERS: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2'];

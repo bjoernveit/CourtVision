@@ -1,0 +1,6 @@
+{
+  "name": "CourtLens",
+  "description": "Basketball-Videoanalyse, interaktive Spiel-Zeitleiste, Shot-Chart, Box-Score und Saison-Statistiken mit YouTube-Integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

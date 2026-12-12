@@ -1,0 +1,470 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile for the authenticated coach or analyst.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "playTags": {
+          "type": "array"
+        },
+        "turnoverReasons": {
+          "type": "array"
+        },
+        "defaultPreRollSec": {
+          "type": "number"
+        },
+        "seekStepSec": {
+          "type": "number"
+        },
+        "enableFollowUpPrompts": {
+          "type": "boolean"
+        },
+        "autoKeepShotClassifications": {
+          "type": "boolean"
+        },
+        "defaultHomeTrackingMode": {
+          "type": "string",
+          "enum": ["players", "team_only"]
+        },
+        "defaultAwayTrackingMode": {
+          "type": "string",
+          "enum": ["players", "team_only"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Player": {
+      "title": "Player",
+      "description": "Centralized player record that can be assigned to one or more teams.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "jerseyNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6
+        },
+        "position": {
+          "type": "string",
+          "enum": ["PG", "SG", "SF", "PF", "C", "G", "F", ""]
+        },
+        "heightCm": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "jerseyNumber", "position", "heightCm", "notes", "isActive", "createdAt", "updatedAt"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Basketball team with bounded array of centrally managed player IDs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "season": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "playerIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "shortName", "color", "season", "playerIds", "createdAt", "updatedAt"]
+    },
+    "CustomStat": {
+      "title": "CustomStat",
+      "description": "User-defined custom basketball statistic or hustle metric.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "enum": ["positive", "negative", "tactical"]
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "includeInBoxScore": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "code", "label", "category", "color", "includeInBoxScore", "createdAt", "updatedAt"]
+    },
+    "ShotClassification": {
+      "title": "ShotClassification",
+      "description": "User-configurable shot classification attribute (e.g., Catch & Shoot, Contested, Floater) that can be multi-selected on shots.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "group", "label", "color", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Game": {
+      "title": "Game",
+      "description": "Recorded basketball game linked to a YouTube video with per-side tracking mode.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "competition": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "homeTeamId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "homeTeamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "homeTeamColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "homeTrackingMode": {
+          "type": "string",
+          "enum": ["players", "team_only"]
+        },
+        "homePlayerIds": {
+          "type": "array"
+        },
+        "awayTeamId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "awayTeamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "awayTeamColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "awayTrackingMode": {
+          "type": "string",
+          "enum": ["players", "team_only"]
+        },
+        "awayPlayerIds": {
+          "type": "array"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "title", "date", "competition", "youtubeUrl", "youtubeVideoId",
+        "homeTeamId", "homeTeamName", "homeTeamColor", "homeTrackingMode", "homePlayerIds",
+        "awayTeamId", "awayTeamName", "awayTeamColor", "awayTrackingMode", "awayPlayerIds",
+        "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "GameEvent": {
+      "title": "GameEvent",
+      "description": "Timeline-synced basketball action, shot chart coordinate, custom stat, or timestamp tag.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestampSec": {
+          "type": "number"
+        },
+        "quarter": {
+          "type": "string",
+          "enum": ["Q1", "Q2", "Q3", "Q4", "OT1", "OT2"]
+        },
+        "teamSide": {
+          "type": "string",
+          "enum": ["home", "away", "neutral"]
+        },
+        "teamId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isTeamStat": {
+          "type": "boolean"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "shot_made_2",
+            "shot_miss_2",
+            "shot_made_3",
+            "shot_miss_3",
+            "ft_made",
+            "ft_miss",
+            "assist",
+            "rebound_off",
+            "rebound_def",
+            "turnover",
+            "steal",
+            "block",
+            "foul",
+            "foul_offensive",
+            "foul_drawn",
+            "custom_stat",
+            "video_tag"
+          ]
+        },
+        "customStatId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customStatLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "shotX": {
+          "type": "number"
+        },
+        "shotY": {
+          "type": "number"
+        },
+        "linkedEventId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tags": {
+          "type": "array"
+        },
+        "shotClassifications": {
+          "type": "array"
+        },
+        "playOutcome": {
+          "type": "string",
+          "enum": ["success", "fail", "neutral"]
+        },
+        "turnoverReason": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "gameId", "timestampSec", "quarter", "teamSide", "teamId",
+        "playerId", "isTeamStat", "eventType", "customStatId", "customStatLabel",
+        "shotX", "shotY", "linkedEventId", "tags", "note", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolated by userId."
+    },
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/Player" },
+      "description": "Centralized players owned by the authenticated analyst."
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Teams owned by the authenticated analyst with bounded playerIds."
+    },
+    "/customStats/{statId}": {
+      "schema": { "$ref": "#/entities/CustomStat" },
+      "description": "Custom stat definitions owned by the authenticated analyst."
+    },
+    "/shotClassifications/{classificationId}": {
+      "schema": { "$ref": "#/entities/ShotClassification" },
+      "description": "Configurable shot classification options owned by the authenticated analyst."
+    },
+    "/games/{gameId}": {
+      "schema": { "$ref": "#/entities/Game" },
+      "description": "Recorded basketball games with YouTube video references."
+    },
+    "/games/{gameId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/GameEvent" },
+      "description": "Timeline events, shot chart points, and tags belonging to a parent game."
+    }
+  }
+}

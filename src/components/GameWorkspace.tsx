@@ -1,0 +1,759 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Settings2 } from 'lucide-react';
+import type {
+  CustomStat,
+  CustomStatCategory,
+  EventFilterState,
+  EventType,
+  Game,
+  GameEvent,
+  Player,
+  PlayOutcome,
+  Quarter,
+  ShotClassification,
+  TeamSide,
+  UserSettings,
+} from '../types/basketball';
+import {
+  computeBoxScore,
+  computeQuarterScores,
+  filterEvents,
+  type PlayStatsRow,
+} from '../lib/stats';
+import {
+  YouTubePlayer,
+  type YouTubePlayerHandle,
+} from './YouTubePlayer';
+import { InteractiveTimeline } from './InteractiveTimeline';
+import { QuickTagger, type FollowUpPrompt } from './QuickTagger';
+import { ShotChart } from './ShotChart';
+import { EventTimelineList } from './EventTimelineList';
+import { BoxScoreTable } from './BoxScoreTable';
+import { PlaybookStatsPanel } from './PlaybookStatsPanel';
+
+interface GameWorkspaceProps {
+  game: Game;
+  events: GameEvent[];
+  loadingEvents: boolean;
+  playersById: Map<string, Player>;
+  customStats: CustomStat[];
+  shotClassifications: ShotClassification[];
+  settings: UserSettings;
+  initialFocus?: {
+    gameId: string;
+    timestampSec?: number;
+    eventId?: string;
+    nonce: number;
+  } | null;
+  onBack: () => void;
+  onEditGame: () => void;
+  onCreateEvent: (input: {
+    timestampSec: number;
+    quarter: Quarter;
+    teamSide: TeamSide;
+    teamId: string;
+    playerId: string;
+    isTeamStat: boolean;
+    eventType: EventType;
+    customStatId?: string;
+    customStatLabel?: string;
+    shotX?: number;
+    shotY?: number;
+    linkedEventId?: string;
+    tags?: string[];
+    shotClassifications?: string[];
+    turnoverReason?: string;
+    playOutcome?: PlayOutcome;
+    note?: string;
+  }) => Promise<GameEvent>;
+  onUpdateEvent: (
+    eventId: string,
+    updates: {
+      note?: string;
+      tags?: string[];
+      shotClassifications?: string[];
+      turnoverReason?: string;
+      playOutcome?: PlayOutcome;
+      timestampSec?: number;
+      quarter?: Quarter;
+      teamSide?: TeamSide;
+      teamId?: string;
+      playerId?: string;
+      isTeamStat?: boolean;
+    }
+  ) => Promise<void>;
+  onDeleteEvent: (eventId: string) => Promise<void>;
+  onCreateCustomStat: (input: {
+    code: string;
+    label: string;
+    category: CustomStatCategory;
+    color: string;
+    includeInBoxScore: boolean;
+  }) => Promise<CustomStat | null>;
+  onCreateShotClassification: (input: {
+    group: string;
+    label: string;
+    color: string;
+    sortOrder?: number;
+  }) => Promise<ShotClassification | null>;
+  onSeedDefaultShotClassifications: () => Promise<void>;
+  onAddPlayTag?: (tag: string) => Promise<void>;
+  onAddTurnoverReason?: (reason: string) => Promise<void>;
+}
+
+const DEFAULT_FILTER: EventFilterState = {
+  teamSide: 'all',
+  playerId: 'all',
+  eventTypes: [],
+  quarter: 'all',
+  tag: '',
+  shotClassifications: [],
+  customStatId: '',
+  search: '',
+};
+
+export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
+  game,
+  events,
+  loadingEvents,
+  playersById,
+  customStats,
+  shotClassifications,
+  settings,
+  initialFocus,
+  onBack,
+  onEditGame,
+  onCreateEvent,
+  onUpdateEvent,
+  onDeleteEvent,
+  onCreateCustomStat,
+  onCreateShotClassification,
+  onSeedDefaultShotClassifications,
+  onAddPlayTag,
+  onAddTurnoverReason,
+}) => {
+  const playerRef = useRef<YouTubePlayerHandle | null>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [quarter, setQuarter] = useState<Quarter>('Q1');
+  const [teamSide, setTeamSide] = useState<TeamSide>('home');
+  const [selectedPlayerId, setSelectedPlayerId] = useState<string>(
+    game.homePlayerIds[0] || '__team__'
+  );
+  const [preRollSec, setPreRollSec] = useState(settings.defaultPreRollSec);
+  const [activeEventId, setActiveEventId] = useState<string | null>(null);
+  const [pendingShot, setPendingShot] = useState<{
+    x: number;
+    y: number;
+    isThree: boolean;
+  } | null>(null);
+  const [followUp, setFollowUp] = useState<FollowUpPrompt | null>(null);
+  const [filter, setFilter] = useState<EventFilterState>(DEFAULT_FILTER);
+  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline'>('both');
+
+  const preRollSecRef = useRef(preRollSec);
+  preRollSecRef.current = preRollSec;
+  const quarterRef = useRef(quarter);
+  quarterRef.current = quarter;
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+  const teamSideRef = useRef(teamSide);
+  teamSideRef.current = teamSide;
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const playersByIdRef = useRef(playersById);
+  playersByIdRef.current = playersById;
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const onCreateEventRef = useRef(onCreateEvent);
+  onCreateEventRef.current = onCreateEvent;
+  const onUpdateEventRef = useRef(onUpdateEvent);
+  onUpdateEventRef.current = onUpdateEvent;
+
+  useEffect(() => {
+    setPreRollSec(settings.defaultPreRollSec);
+  }, [settings.defaultPreRollSec]);
+
+  useEffect(() => {
+    if (!initialFocus || initialFocus.gameId !== game.id) return;
+    if (initialFocus.eventId) {
+      setActiveEventId(initialFocus.eventId);
+    }
+    if (initialFocus.timestampSec !== undefined) {
+      const target = Math.max(0, initialFocus.timestampSec - preRollSecRef.current);
+      playerRef.current?.seekTo(target, true);
+    }
+  }, [initialFocus, game.id]);
+
+  // Keep selectedPlayerId valid when switching teamSide or game
+  useEffect(() => {
+    if (teamSide === 'home') {
+      if (game.homeTrackingMode === 'team_only') {
+        setSelectedPlayerId('__team__');
+      } else if (!game.homePlayerIds.includes(selectedPlayerId)) {
+        setSelectedPlayerId(game.homePlayerIds[0] || '__team__');
+      }
+    } else if (teamSide === 'away') {
+      if (game.awayTrackingMode === 'team_only') {
+        setSelectedPlayerId('__team__');
+      } else if (!game.awayPlayerIds.includes(selectedPlayerId)) {
+        setSelectedPlayerId(game.awayPlayerIds[0] || '__team__');
+      }
+    }
+  }, [teamSide, game.id, game.homeTrackingMode, game.awayTrackingMode, game.homePlayerIds, game.awayPlayerIds, selectedPlayerId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        playerRef.current?.togglePlay();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        const t = playerRef.current?.getCurrentTime() ?? 0;
+        playerRef.current?.seekTo(Math.max(0, t - settings.seekStepSec), true);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        const t = playerRef.current?.getCurrentTime() ?? 0;
+        playerRef.current?.seekTo(t + settings.seekStepSec, true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settings.seekStepSec]);
+
+  const homeBox = useMemo(
+    () => computeBoxScore(events, 'home', playersById, game, customStats),
+    [events, playersById, game, customStats]
+  );
+
+  const awayBox = useMemo(
+    () => computeBoxScore(events, 'away', playersById, game, customStats),
+    [events, playersById, game, customStats]
+  );
+
+  const quarterScores = useMemo(() => computeQuarterScores(events), [events]);
+
+  const filteredEvents = useMemo(
+    () => filterEvents(events, filter, playersById),
+    [events, filter, playersById]
+  );
+
+  const handleTimeUpdate = useCallback((t: number, d: number) => {
+    setCurrentTime(t);
+    if (d > 0) {
+      setDuration((prev) => (prev === d ? prev : d));
+    }
+  }, []);
+
+  const handleSeek = useCallback((sec: number) => {
+    playerRef.current?.seekTo(sec, true);
+  }, []);
+
+  const handleSelectEvent = useCallback((ev: GameEvent) => {
+    setActiveEventId(ev.id);
+    const targetSec = Math.max(0, ev.timestampSec - preRollSecRef.current);
+    playerRef.current?.seekTo(targetSec, true);
+  }, []);
+
+  const handleLogEvent = useCallback(
+    async (params: {
+      teamSide: TeamSide;
+      playerId: string;
+      isTeamStat: boolean;
+      eventType: EventType;
+      customStatId?: string;
+      customStatLabel?: string;
+      shotX?: number;
+      shotY?: number;
+      linkedEventId?: string;
+      tags?: string[];
+      shotClassifications?: string[];
+      turnoverReason?: string;
+      playOutcome?: PlayOutcome;
+      note?: string;
+      timestampOffsetSec?: number;
+      timestampSec?: number;
+    }): Promise<GameEvent | null> => {
+      const liveTime = playerRef.current?.getCurrentTime() ?? currentTimeRef.current;
+      const ts =
+        params.timestampSec !== undefined
+          ? Math.max(0, Math.round(params.timestampSec))
+          : Math.max(0, Math.round(liveTime + (params.timestampOffsetSec || 0)));
+      const currentGame = gameRef.current;
+      const teamId =
+        params.teamSide === 'home'
+          ? currentGame.homeTeamId
+          : params.teamSide === 'away'
+          ? currentGame.awayTeamId
+          : '';
+
+      const created = await onCreateEventRef.current({
+        timestampSec: ts,
+        quarter: quarterRef.current,
+        teamSide: params.teamSide,
+        teamId,
+        playerId: params.playerId,
+        isTeamStat: params.isTeamStat,
+        eventType: params.eventType,
+        customStatId: params.customStatId,
+        customStatLabel: params.customStatLabel,
+        shotX: params.shotX,
+        shotY: params.shotY,
+        linkedEventId: params.linkedEventId,
+        tags: params.tags,
+        shotClassifications: params.shotClassifications,
+        turnoverReason: params.turnoverReason,
+        playOutcome: params.playOutcome,
+        note: params.note,
+      });
+
+      setActiveEventId(created.id);
+
+      // Offensive Foul also creates a linked Turnover with the matching reason
+      if (params.eventType === 'foul_offensive') {
+        const offFoulReason =
+          settingsRef.current.turnoverReasons.find((r) =>
+            r.toLowerCase().includes('offensiv')
+          ) || 'Offensiv-Foul';
+        await onCreateEventRef.current({
+          timestampSec: ts,
+          quarter: quarterRef.current,
+          teamSide: params.teamSide,
+          teamId,
+          playerId: params.playerId,
+          isTeamStat: params.isTeamStat,
+          eventType: 'turnover',
+          linkedEventId: created.id,
+          tags: params.tags,
+          turnoverReason: offFoulReason,
+          note: params.note,
+        });
+      }
+
+      // Always ask who drew the foul when a Foul or Offensive Foul is logged
+      if (
+        (params.eventType === 'foul' || params.eventType === 'foul_offensive') &&
+        (params.teamSide === 'home' || params.teamSide === 'away')
+      ) {
+        setFollowUp({
+          kind: 'foul_drawn',
+          parentEvent: created,
+          shooterSide: params.teamSide,
+        });
+        return created;
+      }
+
+      // Always ask for the Turnover reason when a Turnover is logged
+      if (
+        params.eventType === 'turnover' &&
+        (params.teamSide === 'home' || params.teamSide === 'away')
+      ) {
+        setFollowUp({
+          kind: 'steal',
+          parentEvent: created,
+          shooterSide: params.teamSide,
+        });
+        return created;
+      }
+
+      // Intuitive Guided Follow-Up Prompts (Assist / Rebound)
+      if (!settingsRef.current.enableFollowUpPrompts) {
+        return created;
+      }
+      if (
+        (params.eventType === 'shot_made_2' || params.eventType === 'shot_made_3') &&
+        (params.teamSide === 'home' || params.teamSide === 'away')
+      ) {
+        const mode =
+          params.teamSide === 'home'
+            ? currentGame.homeTrackingMode
+            : currentGame.awayTrackingMode;
+        const roster =
+          params.teamSide === 'home'
+            ? currentGame.homePlayerIds
+            : currentGame.awayPlayerIds;
+        if (mode === 'players' && roster.length > 1) {
+          setFollowUp({
+            kind: 'assist',
+            parentEvent: created,
+            shooterSide: params.teamSide,
+          });
+        }
+      } else if (
+        (params.eventType === 'shot_miss_2' ||
+          params.eventType === 'shot_miss_3' ||
+          params.eventType === 'ft_miss') &&
+        (params.teamSide === 'home' || params.teamSide === 'away')
+      ) {
+        setFollowUp({
+          kind: 'rebound',
+          parentEvent: created,
+          shooterSide: params.teamSide,
+        });
+      }
+
+      return created;
+    },
+    []
+  );
+
+  const handleSetTurnoverReason = useCallback(async (eventId: string, reason: string) => {
+    await onUpdateEventRef.current(eventId, { turnoverReason: reason });
+    if (!settingsRef.current.enableFollowUpPrompts) {
+      setFollowUp(null);
+      return;
+    }
+    setFollowUp((prev) =>
+      prev && prev.parentEvent.id === eventId
+        ? { ...prev, parentEvent: { ...prev.parentEvent, turnoverReason: reason } }
+        : prev
+    );
+  }, []);
+
+  const handleBoxScoreFilter = useCallback(
+    (playerId: string | null, eventTypes?: EventType[]) => {
+      const nextFilter: EventFilterState = {
+        ...DEFAULT_FILTER,
+        playerId: playerId || 'all',
+        eventTypes: eventTypes || [],
+      };
+      setFilter(nextFilter);
+      const matching = filterEvents(eventsRef.current, nextFilter, playersByIdRef.current);
+      if (matching.length > 0) {
+        handleSelectEvent(matching[0]);
+      }
+    },
+    [handleSelectEvent]
+  );
+
+  const handleResetFilter = useCallback(() => {
+    setFilter(DEFAULT_FILTER);
+  }, []);
+
+  const handleSelectCourtLocation = useCallback((x: number, y: number, isThree: boolean) => {
+    if (teamSideRef.current === 'neutral') setTeamSide('home');
+    setPendingShot({ x, y, isThree });
+  }, []);
+
+  const handleClearPendingShot = useCallback(() => setPendingShot(null), []);
+  const handleDismissFollowUp = useCallback(() => setFollowUp(null), []);
+
+  const handleSelectPlay = useCallback((row: PlayStatsRow) => {
+    setFilter((prev) => ({
+      ...DEFAULT_FILTER,
+      tag: prev.tag === row.playName ? '' : row.playName,
+    }));
+    if (row.firstTimestampSec !== undefined) {
+      const targetSec = Math.max(0, row.firstTimestampSec - preRollSecRef.current);
+      playerRef.current?.seekTo(targetSec, true);
+    }
+  }, []);
+
+  return (
+    <div className="space-y-5">
+      {/* Game Header & Live Scoreboard */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="p-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white transition-colors shrink-0"
+            title="Zurück zur Spielübersicht"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold font-display text-slate-100 truncate">
+              {game.title}
+            </h1>
+            <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+              <span className="font-mono tabular-nums">{game.date}</span>
+              {game.competition && (
+                <>
+                  <span>·</span>
+                  <span>{game.competition}</span>
+                </>
+              )}
+              <span>·</span>
+              <span className="font-mono tabular-nums">{events.length} Aktionen</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Scoreboard */}
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2">
+            <div className="text-right">
+              <div className="text-xs text-slate-400 flex items-center justify-end gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: game.homeTeamColor }}
+                />
+                <span className="font-medium text-slate-200">{game.homeTeamName}</span>
+              </div>
+            </div>
+            <div className="font-mono tabular-nums text-2xl font-bold text-slate-100 px-2">
+              {homeBox.score}
+              <span className="text-slate-600 mx-1.5">:</span>
+              {awayBox.score}
+            </div>
+            <div className="text-left">
+              <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                <span className="font-medium text-slate-200">{game.awayTeamName}</span>
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: game.awayTeamColor }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Quarter Splits */}
+          <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
+            {(['Q1', 'Q2', 'Q3', 'Q4'] as Quarter[]).map((q) => (
+              <div key={q} className="text-center px-1.5">
+                <div className="text-slate-500">{q}</div>
+                <div className="text-slate-200">
+                  {quarterScores[q].home}:{quarterScores[q].away}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={onEditGame}
+            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>Spiel-Setup</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Split Workbench: Left (Video + Timeline + Quick Tagger) | Right (Shot Chart + Timeline List) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="xl:col-span-7 space-y-4">
+          <YouTubePlayer
+            ref={playerRef}
+            videoId={game.youtubeVideoId}
+            youtubeUrl={game.youtubeUrl}
+            initialStartSec={
+              initialFocus &&
+              initialFocus.gameId === game.id &&
+              initialFocus.timestampSec !== undefined
+                ? Math.max(0, initialFocus.timestampSec - settings.defaultPreRollSec)
+                : undefined
+            }
+            autoPlayOnReady={Boolean(
+              initialFocus &&
+                initialFocus.gameId === game.id &&
+                initialFocus.timestampSec !== undefined
+            )}
+            onTimeUpdate={handleTimeUpdate}
+          />
+
+          <InteractiveTimeline
+            events={events}
+            filteredEvents={filteredEvents}
+            playersById={playersById}
+            currentTime={currentTime}
+            duration={duration}
+            activeEventId={activeEventId}
+            preRollSec={preRollSec}
+            onPreRollChange={setPreRollSec}
+            onSeek={handleSeek}
+            onSelectEvent={handleSelectEvent}
+          />
+
+          <QuickTagger
+            game={game}
+            playersById={playersById}
+            customStats={customStats}
+            shotClassifications={shotClassifications}
+            playTags={settings.playTags}
+            turnoverReasons={settings.turnoverReasons}
+            shotChartEvents={filteredEvents}
+            autoKeepShotClassifications={settings.autoKeepShotClassifications}
+            enableFollowUpPrompts={settings.enableFollowUpPrompts}
+            currentTime={currentTime}
+            quarter={quarter}
+            onQuarterChange={setQuarter}
+            teamSide={teamSide}
+            onTeamSideChange={setTeamSide}
+            selectedPlayerId={selectedPlayerId}
+            onSelectPlayerId={setSelectedPlayerId}
+            pendingShot={pendingShot}
+            onClearPendingShot={handleClearPendingShot}
+            followUp={followUp}
+            onDismissFollowUp={handleDismissFollowUp}
+            onLogEvent={handleLogEvent}
+            onSetTurnoverReason={handleSetTurnoverReason}
+            onCreateCustomStat={onCreateCustomStat}
+            onCreateShotClassification={onCreateShotClassification}
+            onSeedDefaultShotClassifications={onSeedDefaultShotClassifications}
+            onAddPlayTag={onAddPlayTag}
+            onAddTurnoverReason={onAddTurnoverReason}
+          />
+        </div>
+
+        <div className="xl:col-span-5 space-y-4">
+          {/* View Toggle for Shot Chart / Play-by-Play */}
+          <div className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setRightTab('both')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  rightTab === 'both'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Kombi-Ansicht
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('shotchart')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  rightTab === 'shotchart'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Shot Chart
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('timeline')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  rightTab === 'timeline'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Nur Zeitleiste
+              </button>
+            </div>
+            {loadingEvents && (
+              <span className="text-xs text-slate-400 pr-2">Lade Aktionen...</span>
+            )}
+          </div>
+
+          {(rightTab === 'both' || rightTab === 'shotchart') && (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold font-display text-slate-100">
+                  Shot Chart (interaktiv)
+                </h3>
+                <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                  {(['all', 'home', 'away'] as const).map((side) => (
+                    <button
+                      key={side}
+                      type="button"
+                      onClick={() => setFilter({ ...filter, teamSide: side })}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        filter.teamSide === side
+                          ? 'bg-slate-800 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {side === 'all'
+                        ? 'Beide'
+                        : side === 'home'
+                        ? game.homeTeamName
+                        : game.awayTeamName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <ShotChart
+                events={filteredEvents}
+                playersById={playersById}
+                homeColor={game.homeTeamColor}
+                awayColor={game.awayTeamColor}
+                interactive
+                pendingShot={pendingShot}
+                onSelectCourtLocation={handleSelectCourtLocation}
+                onSelectShotEvent={handleSelectEvent}
+                compact={rightTab === 'both'}
+              />
+            </div>
+          )}
+
+          {(rightTab === 'both' || rightTab === 'timeline') && (
+            <EventTimelineList
+              game={game}
+              events={events}
+              filteredEvents={filteredEvents}
+              playersById={playersById}
+              customStats={customStats}
+              shotClassifications={shotClassifications}
+              turnoverReasons={settings.turnoverReasons}
+              filter={filter}
+              activeEventId={activeEventId}
+              onFilterChange={setFilter}
+              onResetFilter={handleResetFilter}
+              onSelectEvent={handleSelectEvent}
+              onUpdateEvent={onUpdateEvent}
+              onDeleteEvent={onDeleteEvent}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Live Box Score Section */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold font-display text-slate-100">
+            Box Score (Klick auf Spieler oder Wert springt zu den Clips)
+          </h2>
+        </div>
+
+        <div className="space-y-4">
+          <BoxScoreTable
+            teamName={game.homeTeamName}
+            teamColor={game.homeTeamColor}
+            trackingMode={game.homeTrackingMode}
+            rows={homeBox.rows}
+            totals={homeBox.totals}
+            customStats={customStats}
+            onFilterByPlayer={handleBoxScoreFilter}
+          />
+          <BoxScoreTable
+            teamName={game.awayTeamName}
+            teamColor={game.awayTeamColor}
+            trackingMode={game.awayTrackingMode}
+            rows={awayBox.rows}
+            totals={awayBox.totals}
+            customStats={customStats}
+            onFilterByPlayer={handleBoxScoreFilter}
+          />
+        </div>
+      </div>
+
+      {/* Playbook Evaluation Section */}
+      <PlaybookStatsPanel
+        events={events}
+        showTeamToggle
+        homeTeamName={game.homeTeamName}
+        awayTeamName={game.awayTeamName}
+        selectedPlayFilter={filter.tag}
+        onSelectPlay={handleSelectPlay}
+      />
+    </div>
+  );
+};

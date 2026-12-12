@@ -1,0 +1,307 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    match /users/{userId} {
+      function isValidUserProfile(data) {
+        return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'uid', 'displayName', 'email', 'playTags', 'turnoverReasons', 'defaultPreRollSec',
+            'seekStepSec', 'enableFollowUpPrompts', 'autoKeepShotClassifications',
+            'defaultHomeTrackingMode', 'defaultAwayTrackingMode', 'createdAt', 'updatedAt'
+          ])
+          && data.uid == request.auth.uid
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+          && (!('playTags' in data) || (data.playTags is list && data.playTags.size() <= 40 && (data.playTags.size() == 0 || (data.playTags[0] is string && data.playTags[0].size() <= 40))))
+          && (!('turnoverReasons' in data) || (data.turnoverReasons is list && data.turnoverReasons.size() <= 30 && (data.turnoverReasons.size() == 0 || (data.turnoverReasons[0] is string && data.turnoverReasons[0].size() <= 50))))
+          && (!('defaultPreRollSec' in data) || (data.defaultPreRollSec is number && data.defaultPreRollSec >= 0 && data.defaultPreRollSec <= 15))
+          && (!('seekStepSec' in data) || (data.seekStepSec is number && data.seekStepSec >= 1 && data.seekStepSec <= 30))
+          && (!('enableFollowUpPrompts' in data) || data.enableFollowUpPrompts is bool)
+          && (!('autoKeepShotClassifications' in data) || data.autoKeepShotClassifications is bool)
+          && (!('defaultHomeTrackingMode' in data) || data.defaultHomeTrackingMode in ['players', 'team_only'])
+          && (!('defaultAwayTrackingMode' in data) || data.defaultAwayTrackingMode in ['players', 'team_only'])
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'email', 'playTags', 'turnoverReasons', 'defaultPreRollSec',
+          'seekStepSec', 'enableFollowUpPrompts', 'autoKeepShotClassifications',
+          'defaultHomeTrackingMode', 'defaultAwayTrackingMode', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /players/{playerId} {
+      function isValidPlayer(data) {
+        return data.keys().hasAll(['ownerId', 'name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['ownerId', 'name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'createdAt', 'updatedAt'])
+          && data.ownerId == request.auth.uid
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+          && data.jerseyNumber is string && data.jerseyNumber.size() <= 6
+          && data.position in ['PG', 'SG', 'SF', 'PF', 'C', 'G', 'F', '']
+          && data.heightCm is number && data.heightCm >= 0 && data.heightCm <= 260
+          && data.notes is string && data.notes.size() <= 300
+          && data.isActive is bool
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(playerId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(playerId)
+        && isValidPlayer(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(playerId)
+        && resource.data.ownerId == request.auth.uid
+        && isValidPlayer(request.resource.data)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(playerId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /teams/{teamId} {
+      function isValidTeam(data) {
+        return data.keys().hasAll(['ownerId', 'name', 'shortName', 'color', 'season', 'playerIds', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['ownerId', 'name', 'shortName', 'color', 'season', 'playerIds', 'createdAt', 'updatedAt'])
+          && data.ownerId == request.auth.uid
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+          && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 8
+          && data.color is string && data.color.size() == 7
+          && data.season is string && data.season.size() <= 40
+          && data.playerIds is list && data.playerIds.size() <= 30 && (data.playerIds.size() == 0 || (data.playerIds[0] is string && data.playerIds[0].size() <= 128))
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(teamId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(teamId)
+        && isValidTeam(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(teamId)
+        && resource.data.ownerId == request.auth.uid
+        && isValidTeam(request.resource.data)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'shortName', 'color', 'season', 'playerIds', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(teamId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /customStats/{statId} {
+      function isValidCustomStat(data) {
+        return data.keys().hasAll(['ownerId', 'code', 'label', 'category', 'color', 'includeInBoxScore', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['ownerId', 'code', 'label', 'category', 'color', 'includeInBoxScore', 'createdAt', 'updatedAt'])
+          && data.ownerId == request.auth.uid
+          && data.code is string && data.code.size() >= 1 && data.code.size() <= 12
+          && data.label is string && data.label.size() >= 1 && data.label.size() <= 60
+          && data.category in ['positive', 'negative', 'tactical']
+          && data.color is string && data.color.size() == 7
+          && data.includeInBoxScore is bool
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(statId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(statId)
+        && isValidCustomStat(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(statId)
+        && resource.data.ownerId == request.auth.uid
+        && isValidCustomStat(request.resource.data)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'label', 'category', 'color', 'includeInBoxScore', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(statId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /shotClassifications/{classificationId} {
+      function isValidShotClassification(data) {
+        return data.keys().hasAll(['ownerId', 'group', 'label', 'color', 'sortOrder', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['ownerId', 'group', 'label', 'color', 'sortOrder', 'createdAt', 'updatedAt'])
+          && data.ownerId == request.auth.uid
+          && data.group is string && data.group.size() <= 40
+          && data.label is string && data.label.size() >= 1 && data.label.size() <= 50
+          && data.color is string && data.color.size() == 7
+          && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(classificationId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(classificationId)
+        && isValidShotClassification(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(classificationId)
+        && resource.data.ownerId == request.auth.uid
+        && isValidShotClassification(request.resource.data)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['group', 'label', 'color', 'sortOrder', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(classificationId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /games/{gameId} {
+      function isValidGame(data) {
+        return data.keys().hasAll([
+            'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+            'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+            'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+            'notes', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+            'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+            'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+            'notes', 'createdAt', 'updatedAt'
+          ])
+          && data.ownerId == request.auth.uid
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+          && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
+          && data.competition is string && data.competition.size() <= 60
+          && data.youtubeUrl is string && data.youtubeUrl.size() >= 1 && data.youtubeUrl.size() <= 300
+          && data.youtubeVideoId is string && data.youtubeVideoId.size() >= 1 && data.youtubeVideoId.size() <= 32
+          && data.homeTeamId is string && data.homeTeamId.size() <= 128
+          && data.homeTeamName is string && data.homeTeamName.size() >= 1 && data.homeTeamName.size() <= 80
+          && data.homeTeamColor is string && data.homeTeamColor.size() == 7
+          && data.homeTrackingMode in ['players', 'team_only']
+          && data.homePlayerIds is list && data.homePlayerIds.size() <= 25
+          && data.awayTeamId is string && data.awayTeamId.size() <= 128
+          && data.awayTeamName is string && data.awayTeamName.size() >= 1 && data.awayTeamName.size() <= 80
+          && data.awayTeamColor is string && data.awayTeamColor.size() == 7
+          && data.awayTrackingMode in ['players', 'team_only']
+          && data.awayPlayerIds is list && data.awayPlayerIds.size() <= 25
+          && data.notes is string && data.notes.size() <= 1000
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(gameId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(gameId)
+        && isValidGame(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(gameId)
+        && resource.data.ownerId == request.auth.uid
+        && isValidGame(request.resource.data)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+          'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+          'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+          'notes', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(gameId) && resource.data.ownerId == request.auth.uid;
+
+      match /events/{eventId} {
+        function isValidGameEvent(data, parentGameId) {
+          return data.keys().hasAll([
+              'ownerId', 'gameId', 'timestampSec', 'quarter', 'teamSide', 'teamId',
+              'playerId', 'isTeamStat', 'eventType', 'customStatId', 'customStatLabel',
+              'shotX', 'shotY', 'linkedEventId', 'tags', 'note', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'ownerId', 'gameId', 'timestampSec', 'quarter', 'teamSide', 'teamId',
+              'playerId', 'isTeamStat', 'eventType', 'customStatId', 'customStatLabel',
+              'shotX', 'shotY', 'linkedEventId', 'tags', 'shotClassifications', 'playOutcome', 'turnoverReason', 'note', 'createdAt', 'updatedAt'
+            ])
+            && data.ownerId == request.auth.uid
+            && data.gameId == parentGameId
+            && data.timestampSec is number && data.timestampSec >= 0 && data.timestampSec <= 36000
+            && data.quarter in ['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2']
+            && data.teamSide in ['home', 'away', 'neutral']
+            && data.teamId is string && data.teamId.size() <= 128
+            && data.playerId is string && data.playerId.size() <= 128
+            && data.isTeamStat is bool
+            && data.eventType in [
+              'shot_made_2', 'shot_miss_2',
+              'shot_made_3', 'shot_miss_3',
+              'ft_made', 'ft_miss',
+              'assist',
+              'rebound_off', 'rebound_def',
+              'turnover', 'steal', 'block', 'foul', 'foul_offensive', 'foul_drawn',
+              'custom_stat', 'video_tag'
+            ]
+            && data.customStatId is string && data.customStatId.size() <= 128
+            && data.customStatLabel is string && data.customStatLabel.size() <= 60
+            && data.shotX is number && data.shotX >= -1 && data.shotX <= 101
+            && data.shotY is number && data.shotY >= -1 && data.shotY <= 101
+            && data.linkedEventId is string && data.linkedEventId.size() <= 128
+            && data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 128))
+            && (!('shotClassifications' in data) || (data.shotClassifications is list && data.shotClassifications.size() <= 15 && (data.shotClassifications.size() == 0 || (data.shotClassifications[0] is string && data.shotClassifications[0].size() <= 60))))
+            && (!('playOutcome' in data) || data.playOutcome in ['success', 'fail', 'neutral'])
+            && (!('turnoverReason' in data) || (data.turnoverReason is string && data.turnoverReason.size() <= 60))
+            && data.note is string && data.note.size() <= 240
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(gameId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
+          && isValidGameEvent(request.resource.data, gameId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
+          && resource.data.ownerId == request.auth.uid
+          && isValidGameEvent(request.resource.data, gameId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.gameId == resource.data.gameId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'teamSide', 'teamId', 'playerId', 'isTeamStat', 'eventType',
+            'customStatId', 'customStatLabel', 'shotX', 'shotY', 'linkedEventId',
+            'tags', 'shotClassifications', 'playOutcome', 'turnoverReason', 'note', 'timestampSec', 'quarter', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

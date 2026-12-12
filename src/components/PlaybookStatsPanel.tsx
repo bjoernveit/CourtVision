@@ -1,0 +1,339 @@
+import React, { useMemo, useState } from 'react';
+import { ArrowUpDown, Play, Target } from 'lucide-react';
+import type { GameEvent } from '../types/basketball';
+import { computePlaybookStats, formatPct, type PlayStatsRow } from '../lib/stats';
+
+interface PlaybookStatsPanelProps {
+  events: GameEvent[];
+  title?: string;
+  subtitle?: string;
+  homeTeamName?: string;
+  awayTeamName?: string;
+  showTeamToggle?: boolean;
+  selectedPlayFilter?: string;
+  onSelectPlay?: (row: PlayStatsRow) => void;
+  onOpenPlayClips?: (row: PlayStatsRow) => void;
+}
+
+type SortKey = 'evaluatedRuns' | 'successRatePct' | 'ppp' | 'pts';
+
+export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
+  ({
+    events,
+    title = 'Spielzug-Auswertung',
+    subtitle = 'Auswertung aller getaggten Spielzüge nach Erfolgsquote, Punkten pro Ausführung (PPP) und Wurfquoten.',
+    homeTeamName,
+    awayTeamName,
+    showTeamToggle = false,
+    selectedPlayFilter = '',
+    onSelectPlay,
+    onOpenPlayClips,
+  }) => {
+    const [teamFilter, setTeamFilter] = useState<'all' | 'home' | 'away'>('all');
+    const [sortKey, setSortKey] = useState<SortKey>('evaluatedRuns');
+
+    const scopedEvents = useMemo(() => {
+      if (!showTeamToggle || teamFilter === 'all') return events;
+      return events.filter((ev) => ev.teamSide === teamFilter);
+    }, [events, showTeamToggle, teamFilter]);
+
+    const rows = useMemo(() => {
+      const base = computePlaybookStats(scopedEvents);
+      return [...base].sort((a, b) => {
+        if (sortKey === 'successRatePct') {
+          const av = a.successRatePct ?? -1;
+          const bv = b.successRatePct ?? -1;
+          if (bv !== av) return bv - av;
+        } else if (sortKey === 'ppp') {
+          if (b.ppp !== a.ppp) return b.ppp - a.ppp;
+        } else if (sortKey === 'pts') {
+          if (b.pts !== a.pts) return b.pts - a.pts;
+        } else {
+          if (b.evaluatedRuns !== a.evaluatedRuns) return b.evaluatedRuns - a.evaluatedRuns;
+        }
+        if (b.evaluatedRuns !== a.evaluatedRuns) return b.evaluatedRuns - a.evaluatedRuns;
+        return a.playName.localeCompare(b.playName, 'de');
+      });
+    }, [scopedEvents, sortKey]);
+
+    const highlights = useMemo(() => {
+      const evaluated = rows.filter((r) => r.evaluatedRuns > 0);
+      if (evaluated.length === 0) return null;
+      const qualified = evaluated.filter((r) => r.evaluatedRuns >= 2);
+      const pool = qualified.length > 0 ? qualified : evaluated;
+      const bestRate = [...pool].sort(
+        (a, b) => (b.successRatePct ?? -1) - (a.successRatePct ?? -1)
+      )[0];
+      const bestPpp = [...pool].sort((a, b) => b.ppp - a.ppp)[0];
+      const mostUsed = [...evaluated].sort((a, b) => b.evaluatedRuns - a.evaluatedRuns)[0];
+      return { bestRate, bestPpp, mostUsed };
+    }, [rows]);
+
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold font-display text-slate-100">{title}</h2>
+            <p className="text-xs text-slate-400 mt-0.5">{subtitle}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {showTeamToggle && homeTeamName && awayTeamName && (
+              <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                {(
+                  [
+                    { id: 'all', label: 'Beide' },
+                    { id: 'home', label: homeTeamName },
+                    { id: 'away', label: awayTeamName },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTeamFilter(item.id)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      teamFilter === item.id
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+              <span className="text-[11px] text-slate-500 px-1.5 inline-flex items-center gap-1">
+                <ArrowUpDown className="w-3 h-3" />
+              </span>
+              {(
+                [
+                  { key: 'evaluatedRuns', label: 'Häufigkeit' },
+                  { key: 'successRatePct', label: 'Erfolg %' },
+                  { key: 'ppp', label: 'PPP' },
+                  { key: 'pts', label: 'Punkte' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setSortKey(opt.key)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    sortKey === opt.key
+                      ? 'bg-orange-500 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {highlights && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-800 bg-slate-950/50 border-b border-slate-800">
+            <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-400">Meistgespielt</div>
+                <div className="text-xs font-semibold text-slate-100 truncate">
+                  {highlights.mostUsed.playName}
+                </div>
+              </div>
+              <div className="text-right font-mono tabular-nums shrink-0">
+                <div className="text-sm font-bold text-slate-100">
+                  {highlights.mostUsed.evaluatedRuns}×
+                </div>
+                <div className="text-[11px] text-slate-400">{highlights.mostUsed.pts} PTS</div>
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-400">Höchste Erfolgsquote</div>
+                <div className="text-xs font-semibold text-slate-100 truncate">
+                  {highlights.bestRate.playName}
+                </div>
+              </div>
+              <div className="text-right font-mono tabular-nums shrink-0">
+                <div className="text-sm font-bold text-emerald-400">
+                  {highlights.bestRate.successRatePct !== null
+                    ? `${highlights.bestRate.successRatePct}%`
+                    : '–'}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {highlights.bestRate.successRuns}/{highlights.bestRate.evaluatedRuns}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-400">Effizientester Spielzug</div>
+                <div className="text-xs font-semibold text-slate-100 truncate">
+                  {highlights.bestPpp.playName}
+                </div>
+              </div>
+              <div className="text-right font-mono tabular-nums shrink-0">
+                <div className="text-sm font-bold text-orange-400">
+                  {highlights.bestPpp.ppp.toFixed(2)} PPP
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {highlights.bestPpp.efgPct !== null
+                    ? `${highlights.bestPpp.efgPct}% eFG`
+                    : `${highlights.bestPpp.pts} PTS`}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {rows.length === 0 ? (
+          <div className="py-10 px-4 text-center space-y-2">
+            <Target className="w-6 h-6 text-slate-600 mx-auto" />
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Noch keine Spielzüge erfasst. Wähle im Video-Tagger einen Spielzug-Tag (z.B. Pick &amp; Roll, Horns, ATO) aus und erfasse Würfe, Turnovers oder markiere direkt mit „Spielzug Erfolg / Kein Erfolg“.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                  <th className="py-2.5 px-3">Spielzug</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">Ausf.</th>
+                  <th className="py-2.5 px-3 text-right font-mono">Erfolgsquote</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">PPP</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">FG / eFG%</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">3PT</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">OREB</th>
+                  {(onSelectPlay || onOpenPlayClips) && (
+                    <th className="py-2.5 px-3 text-right">Clips</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {rows.map((row) => {
+                  const pct = row.successRatePct;
+                  const barColor =
+                    pct === null
+                      ? 'bg-slate-600'
+                      : pct >= 55
+                      ? 'bg-emerald-500'
+                      : pct >= 40
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500';
+                  const textColor =
+                    pct === null
+                      ? 'text-slate-400'
+                      : pct >= 55
+                      ? 'text-emerald-400'
+                      : pct >= 40
+                      ? 'text-amber-400'
+                      : 'text-rose-400';
+                  const isSelected = selectedPlayFilter === row.playName;
+
+                  return (
+                    <tr
+                      key={row.playName}
+                      onClick={() => onSelectPlay?.(row)}
+                      className={`text-xs transition-colors ${
+                        onSelectPlay ? 'cursor-pointer' : ''
+                      } ${
+                        isSelected
+                          ? 'bg-orange-500/15 hover:bg-orange-500/20'
+                          : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <div className="font-medium text-slate-100">{row.playName}</div>
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          {row.clipCount} Markierungen
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200 font-medium">
+                        {row.evaluatedRuns}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {pct !== null ? (
+                          <div className="inline-flex items-center gap-2 justify-end">
+                            <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden hidden sm:block">
+                              <div
+                                className={`h-full ${barColor}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className={`font-semibold ${textColor}`}>{pct}%</span>
+                            <span className="text-[11px] text-slate-500">
+                              ({row.successRuns}/{row.evaluatedRuns})
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-500">–</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-orange-400">
+                        {row.evaluatedRuns > 0 ? row.ppp.toFixed(2) : '–'}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-100">
+                        {row.pts}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                        {row.fga > 0
+                          ? `${row.fgm}-${row.fga} (${row.efgPct ?? 0}%)`
+                          : '–'}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                        {row.fg3a > 0
+                          ? `${row.fg3m}-${row.fg3a} (${formatPct(row.fg3m, row.fg3a)})`
+                          : '–'}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-sky-300">
+                        {row.ast}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+                        {row.tov}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-300">
+                        {row.oreb}
+                      </td>
+                      {(onSelectPlay || onOpenPlayClips) && (
+                        <td className="py-2.5 px-3 text-right">
+                          {onOpenPlayClips ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenPlayClips(row);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
+                              title="Clips zu diesem Spielzug abspielen"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Clips</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-400 hover:text-orange-300 whitespace-nowrap">
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>{isSelected ? 'Aktiv' : 'Clips'}</span>
+                            </span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+
+PlaybookStatsPanel.displayName = 'PlaybookStatsPanel';
