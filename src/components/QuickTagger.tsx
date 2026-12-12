@@ -7,6 +7,8 @@ import {
   X,
   ArrowRight,
   Sparkles,
+  User,
+  Users,
 } from 'lucide-react';
 import type {
   CustomStat,
@@ -133,7 +135,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     eventType: 'shot_made_2' | 'shot_miss_2' | 'shot_made_3' | 'shot_miss_3';
     capturedTime: number;
   } | null>(null);
-  const [detailsModal, setDetailsModal] = useState<{
+  const [actionModal, setActionModal] = useState<{
     eventType: EventType;
     customStatId?: string;
     customStatLabel?: string;
@@ -141,9 +143,13 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     coords: { x: number; y: number } | null;
     capturedTime: number;
     clearPendingShotOnSubmit: boolean;
+    assignedTeamSide: TeamSide;
+    assignedPlayerId: string;
+    isTeamStat: boolean;
     draftClassifications: string[];
     draftTags: string[];
     keepTagsAfterSave: boolean;
+    note: string;
   } | null>(null);
   const [modalCustomTagInput, setModalCustomTagInput] = useState('');
 
@@ -152,14 +158,14 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
   }, [autoKeepShotClassifications]);
 
   useEffect(() => {
-    if (!shotModal && !detailsModal && !followUp) return;
+    if (!shotModal && !actionModal && !followUp) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (shotModal) {
           setShotModal(null);
-        } else if (detailsModal) {
-          setDetailsModal(null);
+        } else if (actionModal) {
+          setActionModal(null);
         } else if (followUp) {
           onDismissFollowUp();
         }
@@ -167,7 +173,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [shotModal, detailsModal, followUp, onDismissFollowUp]);
+  }, [shotModal, actionModal, followUp, onDismissFollowUp]);
 
   // Inline custom stat creator
   const [showNewStat, setShowNewStat] = useState(false);
@@ -255,7 +261,10 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
 
   const submitEvent = async (
     eventType: EventType,
-    extra?: {
+    params: {
+      teamSide: TeamSide;
+      playerId: string;
+      isTeamStat: boolean;
       customStatId?: string;
       customStatLabel?: string;
       playOutcome?: PlayOutcome;
@@ -265,14 +274,12 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
       overrideClassifications?: string[];
       keepDraftTags?: boolean;
       clearPendingShot?: boolean;
+      note?: string;
     }
   ) => {
     if (busy) return;
     setBusy(true);
     try {
-      const effectiveSide: TeamSide =
-        eventType === 'video_tag' && teamSide === 'neutral' ? 'neutral' : teamSide;
-      const effectivePlayer = isTeamOnlySelected ? '' : selectedPlayerId;
       const isShotType =
         eventType === 'shot_made_2' ||
         eventType === 'shot_miss_2' ||
@@ -280,53 +287,60 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         eventType === 'shot_miss_3';
 
       const coords =
-        extra?.overrideCoords !== undefined
-          ? extra.overrideCoords
+        params.overrideCoords !== undefined
+          ? params.overrideCoords
           : pendingShot && isShotType
           ? { x: pendingShot.x, y: pendingShot.y }
           : null;
 
       const tagsToLog =
-        extra?.overrideTags !== undefined ? extra.overrideTags : activeTags;
+        params.overrideTags !== undefined ? params.overrideTags : activeTags;
       const classificationsToLog = isShotType
-        ? extra?.overrideClassifications !== undefined
-          ? extra.overrideClassifications
+        ? params.overrideClassifications !== undefined
+          ? params.overrideClassifications
           : selectedClassifications
         : [];
 
       await onLogEvent({
-        teamSide: effectiveSide,
-        playerId: effectivePlayer,
-        isTeamStat: isTeamOnlySelected,
+        teamSide: params.teamSide,
+        playerId: params.isTeamStat ? '' : params.playerId,
+        isTeamStat: params.isTeamStat,
         eventType,
-        customStatId: extra?.customStatId,
-        customStatLabel: extra?.customStatLabel,
+        customStatId: params.customStatId,
+        customStatLabel: params.customStatLabel,
         shotX: coords ? coords.x : -1,
         shotY: coords ? coords.y : -1,
         tags: tagsToLog,
         shotClassifications: classificationsToLog,
-        playOutcome: extra?.playOutcome,
-        note: noteInput,
-        timestampSec: extra?.overrideTimestampSec,
+        playOutcome: params.playOutcome,
+        note: params.note !== undefined ? params.note : noteInput,
+        timestampSec: params.overrideTimestampSec,
       });
 
+      if (params.teamSide !== 'neutral') {
+        onTeamSideChange(params.teamSide);
+      }
+      if (params.playerId) {
+        onSelectPlayerId(params.playerId);
+      }
+
       if (
-        (extra?.clearPendingShot || (extra?.overrideCoords === undefined && pendingShot)) &&
+        (params.clearPendingShot || (params.overrideCoords === undefined && pendingShot)) &&
         isShotType
       ) {
         onClearPendingShot();
       }
       if (isShotType) {
         if (keepClassifications) {
-          if (extra?.overrideClassifications !== undefined) {
-            setSelectedClassifications(extra.overrideClassifications);
+          if (params.overrideClassifications !== undefined) {
+            setSelectedClassifications(params.overrideClassifications);
           }
         } else {
           setSelectedClassifications([]);
         }
       }
-      if (extra?.overrideTags !== undefined && extra.keepDraftTags) {
-        setActiveTags(extra.overrideTags);
+      if (params.overrideTags !== undefined && params.keepDraftTags) {
+        setActiveTags(params.overrideTags);
       }
       setNoteInput('');
     } finally {
@@ -334,7 +348,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     }
   };
 
-  const openDetailsOrSubmit = async (params: {
+  const openActionModal = (params: {
     eventType: EventType;
     customStatId?: string;
     customStatLabel?: string;
@@ -343,43 +357,51 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     capturedTime: number;
     clearPendingShotOnSubmit: boolean;
   }) => {
-    const isShotType =
-      params.eventType === 'shot_made_2' ||
-      params.eventType === 'shot_miss_2' ||
-      params.eventType === 'shot_made_3' ||
-      params.eventType === 'shot_miss_3';
-    const supportsPlayTagPrompt =
-      params.eventType !== 'video_tag' &&
-      params.eventType !== 'ft_made' &&
-      params.eventType !== 'ft_miss';
+    setModalCustomTagInput('');
 
-    const needsShotClass = isShotType && selectedClassifications.length === 0;
-    const needsPlayTag = supportsPlayTagPrompt && activeTags.length === 0;
-
-    if (needsShotClass || needsPlayTag) {
-      setModalCustomTagInput('');
-      setDetailsModal({
-        eventType: params.eventType,
-        customStatId: params.customStatId,
-        customStatLabel: params.customStatLabel,
-        playOutcome: params.playOutcome,
-        coords: params.coords,
-        capturedTime: params.capturedTime,
-        clearPendingShotOnSubmit: params.clearPendingShotOnSubmit,
-        draftClassifications: [...selectedClassifications],
-        draftTags: [...activeTags],
-        keepTagsAfterSave: activeTags.length > 0,
-      });
-      return;
+    let initialSide: TeamSide = teamSide === 'neutral' ? 'home' : teamSide;
+    if (params.eventType === 'video_tag' && teamSide === 'neutral') {
+      initialSide = 'neutral';
     }
 
-    await submitEvent(params.eventType, {
+    const targetMode =
+      initialSide === 'home'
+        ? game.homeTrackingMode
+        : initialSide === 'away'
+        ? game.awayTrackingMode
+        : 'team_only';
+
+    const targetPlayers =
+      initialSide === 'home' ? homePlayers : initialSide === 'away' ? awayPlayers : [];
+
+    let initialIsTeamStat = targetMode === 'team_only';
+    let initialPlayerId = '';
+
+    if (!initialIsTeamStat) {
+      if (selectedPlayerId && targetPlayers.some((p) => p.id === selectedPlayerId)) {
+        initialPlayerId = selectedPlayerId;
+      } else if (targetPlayers.length > 0) {
+        initialPlayerId = targetPlayers[0].id;
+      } else {
+        initialIsTeamStat = true;
+      }
+    }
+
+    setActionModal({
+      eventType: params.eventType,
       customStatId: params.customStatId,
       customStatLabel: params.customStatLabel,
       playOutcome: params.playOutcome,
-      overrideCoords: params.coords,
-      overrideTimestampSec: Math.max(0, Math.round(params.capturedTime)),
-      clearPendingShot: params.clearPendingShotOnSubmit,
+      coords: params.coords,
+      capturedTime: params.capturedTime,
+      clearPendingShotOnSubmit: params.clearPendingShotOnSubmit,
+      assignedTeamSide: initialSide,
+      assignedPlayerId: initialPlayerId,
+      isTeamStat: initialIsTeamStat,
+      draftClassifications: [...selectedClassifications],
+      draftTags: [...activeTags],
+      keepTagsAfterSave: activeTags.length > 0,
+      note: noteInput,
     });
   };
 
@@ -406,7 +428,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
       return;
     }
 
-    await openDetailsOrSubmit({
+    openActionModal({
       eventType,
       customStatId: extra?.customStatId,
       customStatLabel: extra?.customStatLabel,
@@ -417,11 +439,11 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     });
   };
 
-  const handleConfirmShotModal = async (coords: { x: number; y: number } | null) => {
+  const handleConfirmShotModal = (coords: { x: number; y: number } | null) => {
     if (!shotModal || busy) return;
     const target = shotModal;
     setShotModal(null);
-    await openDetailsOrSubmit({
+    openActionModal({
       eventType: target.eventType,
       coords,
       capturedTime: target.capturedTime,
@@ -429,11 +451,14 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     });
   };
 
-  const handleConfirmDetailsModal = async () => {
-    if (!detailsModal || busy) return;
-    const target = detailsModal;
-    setDetailsModal(null);
+  const handleConfirmActionModal = async () => {
+    if (!actionModal || busy) return;
+    const target = actionModal;
+    setActionModal(null);
     await submitEvent(target.eventType, {
+      teamSide: target.assignedTeamSide,
+      playerId: target.assignedPlayerId,
+      isTeamStat: target.isTeamStat,
       customStatId: target.customStatId,
       customStatLabel: target.customStatLabel,
       playOutcome: target.playOutcome,
@@ -443,6 +468,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
       overrideClassifications: target.draftClassifications,
       keepDraftTags: target.keepTagsAfterSave,
       clearPendingShot: target.clearPendingShotOnSubmit,
+      note: target.note,
     });
   };
 
@@ -550,50 +576,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
           </div>
         </div>
 
-        {/* Team Side Toggle */}
-        <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-          <button
-            type="button"
-            onClick={() => onTeamSideChange('home')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              teamSide === 'home'
-                ? 'bg-slate-800 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <span
-              className="inline-block w-2 h-2 rounded-full mr-1.5"
-              style={{ backgroundColor: game.homeTeamColor }}
-            />
-            {game.homeTeamName}
-          </button>
-          <button
-            type="button"
-            onClick={() => onTeamSideChange('away')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              teamSide === 'away'
-                ? 'bg-slate-800 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <span
-              className="inline-block w-2 h-2 rounded-full mr-1.5"
-              style={{ backgroundColor: game.awayTeamColor }}
-            />
-            {game.awayTeamName}
-          </button>
-          <button
-            type="button"
-            onClick={() => onTeamSideChange('neutral')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              teamSide === 'neutral'
-                ? 'bg-slate-800 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Allgemein
-          </button>
-        </div>
+
       </div>
 
       {/* Pending Shot Chart Click Confirmation */}
@@ -645,8 +628,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
       )}
 
       {/* Primary Basketball Stat Grid */}
-      {teamSide !== 'neutral' && (
-        <div className="space-y-2">
+      <div className="space-y-2">
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
             <button
               type="button"
@@ -904,11 +886,9 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
             )}
           </div>
         </div>
-      )}
 
       {/* Custom Stats Section */}
-      {teamSide !== 'neutral' && (
-        <div className="pt-2 border-t border-slate-800 space-y-2">
+      <div className="pt-2 border-t border-slate-800 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-400">Eigene Statistiken</span>
             <button
@@ -1010,7 +990,6 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
             </p>
           )}
         </div>
-      )}
 
       {/* Tags, Play Tracking & Video Timestamp Note */}
       <div className="pt-2 border-t border-slate-800 space-y-2.5">
@@ -1161,15 +1140,6 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         const meta = EVENT_TYPE_LABELS[shotModal.eventType];
         const isMade =
           shotModal.eventType === 'shot_made_2' || shotModal.eventType === 'shot_made_3';
-        const activePlayer =
-          !isTeamOnlySelected && selectedPlayerId
-            ? playersById.get(selectedPlayerId)
-            : undefined;
-        const actorLabel = activePlayer
-          ? `#${activePlayer.jerseyNumber || '–'} ${activePlayer.name}`
-          : teamSide === 'home'
-          ? `${game.homeTeamName} (Team)`
-          : `${game.awayTeamName} (Team)`;
 
         return (
           <div
@@ -1198,19 +1168,13 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                     </span>
                   </div>
                   <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-200 font-medium">{actorLabel}</span>
-                    <span>·</span>
                     <span className="font-mono tabular-nums text-orange-400">
                       {quarter} @ {formatVideoTime(shotModal.capturedTime)}
                     </span>
-                    {selectedClassifications.length > 0 && (
-                      <>
-                        <span>·</span>
-                        <span className="text-sky-300">
-                          {selectedClassifications.join(' · ')}
-                        </span>
-                      </>
-                    )}
+                    <span>·</span>
+                    <span className="text-slate-300">
+                      Schritt 1/2: Position wählen (Team &amp; Spieler folgt)
+                    </span>
                   </div>
                 </div>
                 <button
@@ -1225,7 +1189,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
 
               <div className="p-4 space-y-3">
                 <p className="text-xs text-slate-400">
-                  Klicke auf das Spielfeld, um den Wurf direkt mit Position zu speichern.
+                  Klicke auf das Spielfeld, um die Wurfposition zu erfassen.
                 </p>
                 <ShotChart
                   events={shotChartEvents}
@@ -1235,7 +1199,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                   interactive
                   compact
                   onSelectCourtLocation={(x, y) => {
-                    void handleConfirmShotModal({ x, y });
+                    handleConfirmShotModal({ x, y });
                   }}
                 />
               </div>
@@ -1244,15 +1208,15 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleConfirmShotModal(null)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+                  onClick={() => handleConfirmShotModal(null)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  Ohne Position speichern
+                  Ohne Position fortfahren
                 </button>
                 <button
                   type="button"
                   onClick={() => setShotModal(null)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-400 hover:text-slate-200 transition-colors whitespace-nowrap"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-400 hover:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Abbrechen
                 </button>
@@ -1261,29 +1225,47 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
           </div>
         );
       })()}
-      {/* Shot Classification & Play Tag Popup Modal (when nothing pre-selected) */}
-      {detailsModal && !shotModal && (() => {
+
+      {/* Action Assignment Popup Modal (Team & Player Selection, Shot Classification, Play Tag, Note) */}
+      {actionModal && !shotModal && (() => {
         const isShotType =
-          detailsModal.eventType === 'shot_made_2' ||
-          detailsModal.eventType === 'shot_miss_2' ||
-          detailsModal.eventType === 'shot_made_3' ||
-          detailsModal.eventType === 'shot_miss_3';
-        const meta = EVENT_TYPE_LABELS[detailsModal.eventType];
-        const activePlayer =
-          !isTeamOnlySelected && selectedPlayerId
-            ? playersById.get(selectedPlayerId)
+          actionModal.eventType === 'shot_made_2' ||
+          actionModal.eventType === 'shot_miss_2' ||
+          actionModal.eventType === 'shot_made_3' ||
+          actionModal.eventType === 'shot_miss_3';
+        const meta = EVENT_TYPE_LABELS[actionModal.eventType];
+
+        const activeTeamSide = actionModal.assignedTeamSide;
+        const isHome = activeTeamSide === 'home';
+        const isAway = activeTeamSide === 'away';
+        const isNeutral = activeTeamSide === 'neutral';
+
+        const currentTeamName = isHome
+          ? game.homeTeamName
+          : isAway
+          ? game.awayTeamName
+          : 'Allgemein';
+
+        const currentTrackingMode = isHome
+          ? game.homeTrackingMode
+          : isAway
+          ? game.awayTrackingMode
+          : 'team_only';
+
+        const currentPlayers = isHome ? homePlayers : isAway ? awayPlayers : [];
+
+        const selectedPlayer =
+          !actionModal.isTeamStat && actionModal.assignedPlayerId
+            ? playersById.get(actionModal.assignedPlayerId)
             : undefined;
-        const actorLabel = activePlayer
-          ? `#${activePlayer.jerseyNumber || '–'} ${activePlayer.name}`
-          : teamSide === 'home'
-          ? `${game.homeTeamName} (Team)`
-          : `${game.awayTeamName} (Team)`;
-        const hasAnySelection =
-          (isShotType && detailsModal.draftClassifications.length > 0) ||
-          detailsModal.draftTags.length > 0;
+
+        const canSave =
+          isNeutral ||
+          actionModal.isTeamStat ||
+          Boolean(actionModal.assignedPlayerId);
 
         const toggleDraftClass = (label: string) => {
-          setDetailsModal((prev) => {
+          setActionModal((prev) => {
             if (!prev) return prev;
             const exists = prev.draftClassifications.includes(label);
             return {
@@ -1296,7 +1278,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         };
 
         const toggleDraftTag = (tag: string) => {
-          setDetailsModal((prev) => {
+          setActionModal((prev) => {
             if (!prev) return prev;
             const exists = prev.draftTags.includes(tag);
             return {
@@ -1311,7 +1293,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         const addModalCustomTag = () => {
           const clean = modalCustomTagInput.trim().slice(0, LIMITS.PLAY_TAG_LENGTH_MAX);
           if (!clean) return;
-          setDetailsModal((prev) => {
+          setActionModal((prev) => {
             if (!prev) return prev;
             if (prev.draftTags.includes(clean)) return prev;
             return {
@@ -1328,40 +1310,44 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         return (
           <div
             className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-5"
-            onClick={() => setDetailsModal(null)}
+            onClick={() => setActionModal(null)}
           >
             <div
-              className={`w-full ${
-                isShotType ? 'max-w-2xl' : 'max-w-xl'
-              } max-h-[90vh] bg-slate-900 border border-orange-500/50 rounded-2xl overflow-hidden flex flex-col`}
+              className="w-full max-w-2xl max-h-[92vh] bg-slate-900 border border-orange-500/50 rounded-2xl overflow-hidden flex flex-col shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Modal Header */}
-              <div className="px-4 py-3.5 border-b border-slate-800 flex items-start justify-between gap-3">
+              <div className="px-4 py-3.5 border-b border-slate-800 flex items-start justify-between gap-3 bg-slate-950/40">
                 <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2 text-sm font-semibold font-display text-orange-300">
-                    <Tag className="w-4 h-4 shrink-0 text-orange-400" />
-                    <span>
-                      {isShotType
-                        ? 'Wurf-Klassifizierung & Spielzug wählen'
-                        : 'Spielzug auswählen'}
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`text-xs font-bold px-2 py-0.5 rounded-md ${
+                        actionModal.eventType.includes('made')
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : actionModal.eventType.includes('miss')
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                          : actionModal.eventType === 'turnover'
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                          : actionModal.eventType.includes('foul')
+                          ? 'bg-orange-500/20 text-orange-300 border border-orange-500/30'
+                          : 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                      }`}
+                    >
+                      {actionModal.customStatLabel || `${meta.short} · ${meta.label}`}
                     </span>
+                    <h3 className="text-sm font-semibold font-display text-slate-100 truncate">
+                      Aktion zuweisen &amp; erfassen
+                    </h3>
                   </div>
-                  <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-medium">
-                      {detailsModal.customStatLabel || `${meta.short} · ${meta.label}`}
-                    </span>
-                    <span>·</span>
-                    <span className="text-slate-200 font-medium">{actorLabel}</span>
-                    <span>·</span>
+                  <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
                     <span className="font-mono tabular-nums text-orange-400">
-                      {quarter} @ {formatVideoTime(detailsModal.capturedTime)}
+                      {quarter} @ {formatVideoTime(actionModal.capturedTime)}
                     </span>
-                    {detailsModal.coords && (
+                    {actionModal.coords && (
                       <>
                         <span>·</span>
-                        <span className="text-emerald-300">
-                          {getShotZoneLabel(detailsModal.coords.x, detailsModal.coords.y)}
+                        <span className="text-emerald-300 font-medium">
+                          Position: {getShotZoneLabel(actionModal.coords.x, actionModal.coords.y)}
                         </span>
                       </>
                     )}
@@ -1369,8 +1355,8 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDetailsModal(null)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                  onClick={() => setActionModal(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
                   aria-label="Schließen"
                 >
                   <X className="w-4 h-4" />
@@ -1379,16 +1365,259 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
 
               {/* Modal Body */}
               <div className="p-4 overflow-y-auto space-y-4">
-                {isShotType && (
-                  <div className="space-y-2.5">
+                {/* 1. Team-Auswahl */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-200">
+                      1. Team auswählen:
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Aktiv:{' '}
+                      <strong className="text-slate-100">
+                        {currentTeamName}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isTeamOnly = game.homeTrackingMode === 'team_only';
+                        const firstPlayer = homePlayers[0]?.id || '';
+                        setActionModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                assignedTeamSide: 'home',
+                                isTeamStat: isTeamOnly,
+                                assignedPlayerId: isTeamOnly
+                                  ? ''
+                                  : homePlayers.some(
+                                      (p) => p.id === prev.assignedPlayerId
+                                    )
+                                  ? prev.assignedPlayerId
+                                  : firstPlayer,
+                              }
+                            : prev
+                        );
+                      }}
+                      className={`px-3 py-2.5 rounded-xl border flex items-center justify-center gap-2 text-xs font-semibold transition-all cursor-pointer ${
+                        isHome
+                          ? 'bg-orange-500 border-orange-400 text-white shadow-md ring-2 ring-orange-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                        style={{ backgroundColor: game.homeTeamColor }}
+                      />
+                      <span className="truncate">{game.homeTeamName} (Heim)</span>
+                      {isHome && <Check className="w-3.5 h-3.5 ml-auto shrink-0" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isTeamOnly = game.awayTrackingMode === 'team_only';
+                        const firstPlayer = awayPlayers[0]?.id || '';
+                        setActionModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                assignedTeamSide: 'away',
+                                isTeamStat: isTeamOnly,
+                                assignedPlayerId: isTeamOnly
+                                  ? ''
+                                  : awayPlayers.some(
+                                      (p) => p.id === prev.assignedPlayerId
+                                    )
+                                  ? prev.assignedPlayerId
+                                  : firstPlayer,
+                              }
+                            : prev
+                        );
+                      }}
+                      className={`px-3 py-2.5 rounded-xl border flex items-center justify-center gap-2 text-xs font-semibold transition-all cursor-pointer ${
+                        isAway
+                          ? 'bg-orange-500 border-orange-400 text-white shadow-md ring-2 ring-orange-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                        style={{ backgroundColor: game.awayTeamColor }}
+                      />
+                      <span className="truncate">{game.awayTeamName} (Gast)</span>
+                      {isAway && <Check className="w-3.5 h-3.5 ml-auto shrink-0" />}
+                    </button>
+                  </div>
+
+                  {actionModal.eventType === 'video_tag' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                assignedTeamSide: 'neutral',
+                                isTeamStat: true,
+                                assignedPlayerId: '',
+                              }
+                            : prev
+                        );
+                      }}
+                      className={`w-full mt-1 px-3 py-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                        isNeutral
+                          ? 'bg-orange-500 border-orange-400 text-white shadow-md ring-2 ring-orange-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      Allgemeines Video-Tag (Neutral / Kein Team)
+                    </button>
+                  )}
+                </div>
+
+                {/* 2. Spieler-Auswahl */}
+                {!isNeutral && (
+                  <div className="space-y-2 pt-3 border-t border-slate-800">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-sky-400">
-                          Wurf-Klassifizierung (Mehrfachauswahl)
+                        <span className="text-xs font-bold text-slate-200">
+                          2. Spieler auswählen:
                         </span>
-                        {detailsModal.draftClassifications.length > 0 && (
+                        {actionModal.isTeamStat ? (
+                          <span className="text-[11px] font-semibold text-sky-300 bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                            <Users className="w-3 h-3" />
+                            <span>Team-Aktion ({currentTeamName})</span>
+                          </span>
+                        ) : selectedPlayer ? (
+                          <span className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                            <User className="w-3 h-3" />
+                            <span>
+                              #{selectedPlayer.jerseyNumber || '–'} {selectedPlayer.name}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
+                            Bitte Spieler oder Team-Aktion wählen
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {currentTrackingMode === 'team_only' ? (
+                      <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl space-y-2">
+                        <p className="text-xs text-slate-400">
+                          Für <strong>{currentTeamName}</strong> ist Team-Tracking aktiv (keine Einzelspieler).
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    isTeamStat: true,
+                                    assignedPlayerId: '',
+                                  }
+                                : prev
+                            );
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-sky-600 border border-sky-400 text-white text-xs font-semibold inline-flex items-center gap-2"
+                        >
+                          <Users className="w-4 h-4" />
+                          <span>Team-Aktion: {currentTeamName}</span>
+                          <Check className="w-4 h-4 ml-1" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                          {currentPlayers.map((p) => {
+                            const isSelected =
+                              !actionModal.isTeamStat && actionModal.assignedPlayerId === p.id;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                  setActionModal((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          assignedPlayerId: p.id,
+                                          isTeamStat: false,
+                                        }
+                                      : prev
+                                  );
+                                }}
+                                className={`px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-orange-500 border-orange-400 text-white font-semibold ring-2 ring-orange-400/50 shadow-md'
+                                    : 'bg-slate-950 border-slate-800 text-slate-200 hover:text-white hover:border-slate-700 hover:bg-slate-800'
+                                }`}
+                              >
+                                <span
+                                  className={`font-mono text-xs font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                    isSelected
+                                      ? 'bg-black/30 text-white'
+                                      : 'bg-slate-800 text-orange-400'
+                                  }`}
+                                >
+                                  #{p.jerseyNumber || '–'}
+                                </span>
+                                <span className="text-xs truncate flex-1">{p.name}</span>
+                                {isSelected && (
+                                  <Check className="w-3.5 h-3.5 shrink-0 ml-auto" />
+                                )}
+                              </button>
+                            );
+                          })}
+
+                          {/* Team-Aktion Tile */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionModal((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      assignedPlayerId: '',
+                                      isTeamStat: true,
+                                    }
+                                  : prev
+                              );
+                            }}
+                            className={`px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 transition-all cursor-pointer ${
+                              actionModal.isTeamStat
+                                ? 'bg-sky-600 border-sky-400 text-white font-semibold ring-2 ring-sky-400/50 shadow-md'
+                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            <Users className="w-4 h-4 shrink-0" />
+                            <span className="text-xs truncate flex-1">Team-Aktion</span>
+                            {actionModal.isTeamStat && (
+                              <Check className="w-3.5 h-3.5 shrink-0 ml-auto" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 3. Wurf-Klassifizierung (nur bei Würfen) */}
+                {isShotType && (
+                  <div className="space-y-2 pt-3 border-t border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-sky-400">
+                          3. Wurf-Klassifizierung (optional):
+                        </span>
+                        {actionModal.draftClassifications.length > 0 && (
                           <span className="text-[11px] font-mono text-orange-400">
-                            {detailsModal.draftClassifications.length} aktiv
+                            {actionModal.draftClassifications.length} aktiv
                           </span>
                         )}
                       </div>
@@ -1415,7 +1644,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                             </span>
                             <div className="flex flex-wrap gap-1.5 flex-1">
                               {items.map((item) => {
-                                const active = detailsModal.draftClassifications.includes(
+                                const active = actionModal.draftClassifications.includes(
                                   item.label
                                 );
                                 return (
@@ -1423,7 +1652,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                                     key={item.id}
                                     type="button"
                                     onClick={() => toggleDraftClass(item.label)}
-                                    className={`px-2.5 py-1.5 rounded-lg text-xs border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                       active
                                         ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-medium'
                                         : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
@@ -1456,29 +1685,25 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                   </div>
                 )}
 
-                {/* Spielzug / Play Tags */}
-                <div
-                  className={`space-y-2.5 ${
-                    isShotType ? 'pt-3 border-t border-slate-800' : ''
-                  }`}
-                >
+                {/* 4. Spielzug / Play Tags */}
+                <div className="space-y-2 pt-3 border-t border-slate-800">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium text-orange-400">
-                        Spielzug / Video-Tag (Mehrfachauswahl)
+                      <span className="text-xs font-bold text-orange-400">
+                        {isShotType ? '4.' : '3.'} Spielzug / Tag (optional):
                       </span>
-                      {detailsModal.draftTags.length > 0 && (
+                      {actionModal.draftTags.length > 0 && (
                         <span className="text-[11px] font-mono text-orange-300">
-                          {detailsModal.draftTags.length} aktiv
+                          {actionModal.draftTags.length} aktiv
                         </span>
                       )}
                     </div>
                     <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={detailsModal.keepTagsAfterSave}
+                        checked={actionModal.keepTagsAfterSave}
                         onChange={(e) =>
-                          setDetailsModal((prev) =>
+                          setActionModal((prev) =>
                             prev ? { ...prev, keepTagsAfterSave: e.target.checked } : prev
                           )
                         }
@@ -1490,13 +1715,13 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
 
                   <div className="flex flex-wrap gap-1.5">
                     {playTags.map((tag) => {
-                      const active = detailsModal.draftTags.includes(tag);
+                      const active = actionModal.draftTags.includes(tag);
                       return (
                         <button
                           key={tag}
                           type="button"
                           onClick={() => toggleDraftTag(tag)}
-                          className={`px-3 py-1.5 rounded-lg text-xs border transition-colors whitespace-nowrap shrink-0 ${
+                          className={`px-3 py-1.5 rounded-lg text-xs border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             active
                               ? 'bg-orange-500/20 border-orange-500 text-orange-200 font-medium'
                               : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
@@ -1506,14 +1731,14 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                         </button>
                       );
                     })}
-                    {detailsModal.draftTags
+                    {actionModal.draftTags
                       .filter((t) => !playTags.includes(t))
                       .map((tag) => (
                         <button
                           key={tag}
                           type="button"
                           onClick={() => toggleDraftTag(tag)}
-                          className="px-3 py-1.5 rounded-lg text-xs border bg-orange-500/20 border-orange-500 text-orange-200 font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          className="px-3 py-1.5 rounded-lg text-xs border bg-orange-500/20 border-orange-500 text-orange-200 font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <span>{tag}</span>
                           <X className="w-3 h-3" />
@@ -1540,38 +1765,75 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                       type="button"
                       disabled={!modalCustomTagInput.trim()}
                       onClick={addModalCustomTag}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs text-slate-200 whitespace-nowrap shrink-0"
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       + Spielzug
                     </button>
                   </div>
                 </div>
+
+                {/* 5. Notiz */}
+                <div className="space-y-1.5 pt-3 border-t border-slate-800">
+                  <span className="text-xs font-bold text-slate-300">
+                    {isShotType ? '5.' : '4.'} Notiz (optional):
+                  </span>
+                  <input
+                    type="text"
+                    value={actionModal.note}
+                    onChange={(e) =>
+                      setActionModal((prev) =>
+                        prev ? { ...prev, note: e.target.value } : prev
+                      )
+                    }
+                    placeholder="Notiz zu diesem Ereignis..."
+                    maxLength={240}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                  />
+                </div>
               </div>
 
               {/* Modal Footer */}
-              <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleConfirmDetailsModal()}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                    hasAnySelection
-                      ? 'bg-orange-500 hover:bg-orange-600 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>
-                    {hasAnySelection ? 'Speichern' : 'Ohne Angabe speichern'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDetailsModal(null)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-400 hover:text-slate-200 transition-colors whitespace-nowrap"
-                >
-                  Abbrechen
-                </button>
+              <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-400 truncate max-w-xs sm:max-w-sm">
+                  {isNeutral ? (
+                    <span className="text-slate-300">Allgemeines Video-Tag</span>
+                  ) : actionModal.isTeamStat ? (
+                    <span className="text-sky-300 font-medium">
+                      Zuordnung: Team-Aktion ({currentTeamName})
+                    </span>
+                  ) : selectedPlayer ? (
+                    <span className="text-emerald-300 font-medium">
+                      Zuordnung: #{selectedPlayer.jerseyNumber || '–'} {selectedPlayer.name} ({currentTeamName})
+                    </span>
+                  ) : (
+                    <span className="text-amber-400 font-medium">
+                      Kein Spieler ausgewählt
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActionModal(null)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-400 hover:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Abbrechen
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !canSave}
+                    onClick={() => void handleConfirmActionModal()}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                      canSave
+                        ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-lg shadow-orange-500/20'
+                        : 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                    }`}
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Aktion speichern</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1579,7 +1841,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
       })()}
 
       {/* Follow-Up Prompt Popup Modal (Assist / Rebound / Turnover Reason & Steal / Foul Drawn) */}
-      {followUp && !shotModal && !detailsModal && (() => {
+      {followUp && !shotModal && !actionModal && (() => {
         const parentMeta = EVENT_TYPE_LABELS[followUp.parentEvent.eventType];
         const parentPlayer =
           !followUp.parentEvent.isTeamStat && followUp.parentEvent.playerId
