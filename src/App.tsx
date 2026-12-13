@@ -39,6 +39,7 @@ import {
   seedDefaultShotClassifications,
   seedSampleWorkspace,
   updateGameEvent,
+  updateGameManualBoxScore,
 } from './lib/firestoreService';
 import { DEFAULT_USER_SETTINGS, LIMITS } from './lib/validation';
 import type {
@@ -47,6 +48,7 @@ import type {
   EventType,
   Game,
   GameEvent,
+  ManualBoxScoreEntry,
   Player,
   PlayerPosition,
   PlayOutcome,
@@ -271,6 +273,7 @@ function AppShell() {
     awayTrackingMode: TrackingMode;
     awayPlayerIds: string[];
     notes: string;
+    manualBoxScore?: boolean;
   }) => {
     if (!user?.uid) return;
     const saved = await saveGame(user.uid, data);
@@ -283,6 +286,35 @@ function AppShell() {
     });
     setSelectedGameId(saved.id);
     setView('analyze');
+  };
+
+  const handleUpdateManualBoxScore = async (
+    gameId: string,
+    updates: {
+      manualBoxScore?: boolean;
+      manualHomeBoxScore?: ManualBoxScoreEntry[];
+      manualAwayBoxScore?: ManualBoxScoreEntry[];
+    }
+  ) => {
+    const saved = await updateGameManualBoxScore(gameId, updates);
+    setGames((prev) =>
+      prev.map((g) =>
+        g.id === gameId
+          ? {
+              ...g,
+              ...(saved.manualBoxScore !== undefined
+                ? { manualBoxScore: saved.manualBoxScore }
+                : {}),
+              ...(saved.manualHomeBoxScore !== undefined
+                ? { manualHomeBoxScore: saved.manualHomeBoxScore }
+                : {}),
+              ...(saved.manualAwayBoxScore !== undefined
+                ? { manualAwayBoxScore: saved.manualAwayBoxScore }
+                : {}),
+            }
+          : g
+      )
+    );
   };
 
   const handleDeleteGame = async (gameId: string) => {
@@ -811,8 +843,11 @@ function AppShell() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4">
                 {games.map((g) => {
-                  const thumbUrl = `https://i.ytimg.com/vi/${g.youtubeVideoId}/hqdefault.jpg`;
-                  const isBroken = brokenThumbs[g.id];
+                  const hasVideo = Boolean(g.youtubeVideoId);
+                  const thumbUrl = hasVideo
+                    ? `https://i.ytimg.com/vi/${g.youtubeVideoId}/hqdefault.jpg`
+                    : '';
+                  const isBroken = !hasVideo || brokenThumbs[g.id];
 
                   return (
                     <div
@@ -825,7 +860,7 @@ function AppShell() {
                         className="text-left block w-full"
                       >
                         <div className="relative aspect-video bg-slate-950 overflow-hidden">
-                          {!isBroken ? (
+                          {!isBroken && hasVideo ? (
                             <img
                               src={thumbUrl}
                               alt={g.title}
@@ -838,14 +873,21 @@ function AppShell() {
                           ) : (
                             <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-900 to-slate-950 text-slate-500">
                               <Film className="w-8 h-8 text-orange-500/60" />
-                              <span className="text-xs font-mono">{g.youtubeVideoId}</span>
+                              <span className="text-xs font-mono">
+                                {hasVideo ? g.youtubeVideoId : 'Kein Video hinterlegt'}
+                              </span>
                             </div>
                           )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent flex items-end p-3">
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent flex items-end justify-between gap-2 p-3">
                             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-white">
                               <Play className="w-3.5 h-3.5 text-orange-400 fill-current" />
-                              <span>Video-Analyse öffnen</span>
+                              <span>{hasVideo ? 'Video-Analyse öffnen' : 'Spiel öffnen'}</span>
                             </span>
+                            {g.manualBoxScore && (
+                              <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-[10px] font-semibold text-orange-300">
+                                Manueller Box Score
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -943,6 +985,9 @@ function AppShell() {
             onSeedDefaultShotClassifications={handleSeedDefaultShotClassifications}
             onAddPlayTag={handleAddPlayTag}
             onAddTurnoverReason={handleAddTurnoverReason}
+            onUpdateManualBoxScore={(updates) =>
+              handleUpdateManualBoxScore(activeGame.id, updates)
+            }
           />
         )}
 
@@ -980,6 +1025,8 @@ function AppShell() {
             customStats={customStats}
             shotClassifications={shotClassifications}
             defaultPreRollSec={settings.defaultPreRollSec}
+            tsaThresholds={settings.ptsPerTsaThresholds}
+            tsaColors={settings.ptsPerTsaColors}
             onOpenGame={handleOpenGame}
             onOpenPlayer={(playerId, teamId) =>
               handleOpenPlayer(playerId, teamId, 'analytics')
@@ -998,6 +1045,8 @@ function AppShell() {
             customStats={customStats}
             shotClassifications={shotClassifications}
             defaultPreRollSec={settings.defaultPreRollSec}
+            tsaThresholds={settings.ptsPerTsaThresholds}
+            tsaColors={settings.ptsPerTsaColors}
             selectedPlayerId={selectedProfilePlayerId}
             onSelectPlayerId={setSelectedProfilePlayerId}
             teamFilter={playerTeamFilter}

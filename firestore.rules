@@ -19,7 +19,8 @@ service cloud.firestore {
           && data.keys().hasOnly([
             'uid', 'displayName', 'email', 'playTags', 'turnoverReasons', 'defaultPreRollSec',
             'seekStepSec', 'enableFollowUpPrompts', 'autoKeepShotClassifications',
-            'defaultHomeTrackingMode', 'defaultAwayTrackingMode', 'createdAt', 'updatedAt'
+            'defaultHomeTrackingMode', 'defaultAwayTrackingMode',
+            'ptsPerTsaThresholds', 'ptsPerTsaColors', 'createdAt', 'updatedAt'
           ])
           && data.uid == request.auth.uid
           && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
@@ -32,6 +33,25 @@ service cloud.firestore {
           && (!('autoKeepShotClassifications' in data) || data.autoKeepShotClassifications is bool)
           && (!('defaultHomeTrackingMode' in data) || data.defaultHomeTrackingMode in ['players', 'team_only'])
           && (!('defaultAwayTrackingMode' in data) || data.defaultAwayTrackingMode in ['players', 'team_only'])
+          && (!('ptsPerTsaThresholds' in data) || (
+            data.ptsPerTsaThresholds is list
+            && data.ptsPerTsaThresholds.size() == 3
+            && data.ptsPerTsaThresholds[0] is number
+            && data.ptsPerTsaThresholds[1] is number
+            && data.ptsPerTsaThresholds[2] is number
+            && data.ptsPerTsaThresholds[0] >= 0
+            && data.ptsPerTsaThresholds[0] < data.ptsPerTsaThresholds[1]
+            && data.ptsPerTsaThresholds[1] < data.ptsPerTsaThresholds[2]
+            && data.ptsPerTsaThresholds[2] <= 5
+          ))
+          && (!('ptsPerTsaColors' in data) || (
+            data.ptsPerTsaColors is list
+            && data.ptsPerTsaColors.size() == 4
+            && data.ptsPerTsaColors[0] is string && data.ptsPerTsaColors[0].size() == 7
+            && data.ptsPerTsaColors[1] is string && data.ptsPerTsaColors[1].size() == 7
+            && data.ptsPerTsaColors[2] is string && data.ptsPerTsaColors[2].size() == 7
+            && data.ptsPerTsaColors[3] is string && data.ptsPerTsaColors[3].size() == 7
+          ))
           && data.createdAt is timestamp
           && data.updatedAt is timestamp;
       }
@@ -50,7 +70,8 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'displayName', 'email', 'playTags', 'turnoverReasons', 'defaultPreRollSec',
           'seekStepSec', 'enableFollowUpPrompts', 'autoKeepShotClassifications',
-          'defaultHomeTrackingMode', 'defaultAwayTrackingMode', 'updatedAt'
+          'defaultHomeTrackingMode', 'defaultAwayTrackingMode',
+          'ptsPerTsaThresholds', 'ptsPerTsaColors', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -176,6 +197,41 @@ service cloud.firestore {
     }
 
     match /games/{gameId} {
+      function isValidManualBoxEntry(entry) {
+        return entry is map
+          && entry.keys().hasAll([
+            'rowKey', 'playerId', 'displayName', 'jerseyNumber', 'position', 'isTeamRow',
+            'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
+            'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd', 'customCounts'
+          ])
+          && entry.keys().hasOnly([
+            'rowKey', 'playerId', 'displayName', 'jerseyNumber', 'position', 'isTeamRow',
+            'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
+            'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd', 'customCounts'
+          ])
+          && entry.rowKey is string && entry.rowKey.size() >= 1 && entry.rowKey.size() <= 128
+          && (entry.playerId == null || (entry.playerId is string && entry.playerId.size() <= 128))
+          && entry.displayName is string && entry.displayName.size() >= 1 && entry.displayName.size() <= 80
+          && entry.jerseyNumber is string && entry.jerseyNumber.size() <= 6
+          && entry.position is string && entry.position.size() <= 10
+          && entry.isTeamRow is bool
+          && entry.fg2m is number && entry.fg2m >= 0 && entry.fg2m <= 200
+          && entry.fg2a is number && entry.fg2a >= entry.fg2m && entry.fg2a <= 300
+          && entry.fg3m is number && entry.fg3m >= 0 && entry.fg3m <= 200
+          && entry.fg3a is number && entry.fg3a >= entry.fg3m && entry.fg3a <= 300
+          && entry.ftm is number && entry.ftm >= 0 && entry.ftm <= 200
+          && entry.fta is number && entry.fta >= entry.ftm && entry.fta <= 300
+          && entry.oreb is number && entry.oreb >= 0 && entry.oreb <= 200
+          && entry.dreb is number && entry.dreb >= 0 && entry.dreb <= 200
+          && entry.ast is number && entry.ast >= 0 && entry.ast <= 200
+          && entry.stl is number && entry.stl >= 0 && entry.stl <= 200
+          && entry.blk is number && entry.blk >= 0 && entry.blk <= 200
+          && entry.tov is number && entry.tov >= 0 && entry.tov <= 200
+          && entry.pf is number && entry.pf >= 0 && entry.pf <= 200
+          && entry.fd is number && entry.fd >= 0 && entry.fd <= 200
+          && entry.customCounts is map && entry.customCounts.size() <= 50;
+      }
+
       function isValidGame(data) {
         return data.keys().hasAll([
             'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
@@ -187,14 +243,15 @@ service cloud.firestore {
             'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
             'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
             'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-            'notes', 'createdAt', 'updatedAt'
+            'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+            'createdAt', 'updatedAt'
           ])
           && data.ownerId == request.auth.uid
           && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
           && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
           && data.competition is string && data.competition.size() <= 60
-          && data.youtubeUrl is string && data.youtubeUrl.size() >= 1 && data.youtubeUrl.size() <= 300
-          && data.youtubeVideoId is string && data.youtubeVideoId.size() >= 1 && data.youtubeVideoId.size() <= 32
+          && data.youtubeUrl is string && data.youtubeUrl.size() <= 300
+          && data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32
           && data.homeTeamId is string && data.homeTeamId.size() <= 128
           && data.homeTeamName is string && data.homeTeamName.size() >= 1 && data.homeTeamName.size() <= 80
           && data.homeTeamColor is string && data.homeTeamColor.size() == 7
@@ -206,6 +263,17 @@ service cloud.firestore {
           && data.awayTrackingMode in ['players', 'team_only']
           && data.awayPlayerIds is list && data.awayPlayerIds.size() <= 25
           && data.notes is string && data.notes.size() <= 1000
+          && (!('manualBoxScore' in data) || data.manualBoxScore is bool)
+          && (!('manualHomeBoxScore' in data) || (
+            data.manualHomeBoxScore is list
+            && data.manualHomeBoxScore.size() <= 30
+            && (data.manualHomeBoxScore.size() == 0 || isValidManualBoxEntry(data.manualHomeBoxScore[0]))
+          ))
+          && (!('manualAwayBoxScore' in data) || (
+            data.manualAwayBoxScore is list
+            && data.manualAwayBoxScore.size() <= 30
+            && (data.manualAwayBoxScore.size() == 0 || isValidManualBoxEntry(data.manualAwayBoxScore[0]))
+          ))
           && data.createdAt is timestamp
           && data.updatedAt is timestamp;
       }
@@ -226,7 +294,7 @@ service cloud.firestore {
           'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
           'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
           'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-          'notes', 'updatedAt'
+          'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore', 'updatedAt'
         ]);
       allow delete: if isSignedIn() && isValidId(gameId) && resource.data.ownerId == request.auth.uid;
 

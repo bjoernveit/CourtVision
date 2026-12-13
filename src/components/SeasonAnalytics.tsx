@@ -13,13 +13,22 @@ import {
   computeMultiGameAnalytics,
   computeShotClassificationStats,
   formatPct,
+  formatPtsPerTsa,
+  formatTsa,
+  getPtsPerTsaColor,
+  groupEventsIntoClips,
   type PlayStatsRow,
   type TeamSeasonTotalsAvg,
 } from '../lib/stats';
+import {
+  DEFAULT_PTS_PER_TSA_COLORS,
+  DEFAULT_PTS_PER_TSA_THRESHOLDS,
+} from '../lib/validation';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
 import { SeasonClipModal, type SeasonClipItem } from './SeasonClipModal';
 import { BoxScoreTable } from './BoxScoreTable';
+import { TsaThresholdLegendBar } from './TsaThresholdControls';
 
 interface SeasonAnalyticsProps {
   games: Game[];
@@ -30,6 +39,8 @@ interface SeasonAnalyticsProps {
   customStats: CustomStat[];
   shotClassifications: ShotClassification[];
   defaultPreRollSec?: number;
+  tsaThresholds?: [number, number, number];
+  tsaColors?: [string, string, string, string];
   onOpenGame: (
     gameId: string,
     focus?: { timestampSec?: number; eventId?: string }
@@ -37,10 +48,20 @@ interface SeasonAnalyticsProps {
   onOpenPlayer?: (playerId: string, teamId?: string) => void;
 }
 
-type TrendMetric = 'pts' | 'fgPct' | 'fg3Pct' | 'reb' | 'ast' | 'pir';
+type TrendMetric =
+  | 'pts'
+  | 'ptsPerTsa'
+  | 'tsa'
+  | 'fgPct'
+  | 'fg3Pct'
+  | 'reb'
+  | 'ast'
+  | 'pir';
 
 const METRIC_OPTIONS: { key: TrendMetric; label: string; unit: string }[] = [
   { key: 'pts', label: 'Punkte (PTS)', unit: 'PTS' },
+  { key: 'ptsPerTsa', label: 'Punkte pro TSA (PKT/TSA)', unit: 'PKT/TSA' },
+  { key: 'tsa', label: 'True Shooting Attempts (TSA)', unit: 'TSA' },
   { key: 'fgPct', label: 'Feldwurfquote (FG%)', unit: '%' },
   { key: 'fg3Pct', label: 'Dreierquote (3P%)', unit: '%' },
   { key: 'reb', label: 'Rebounds (REB)', unit: 'REB' },
@@ -57,6 +78,8 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
   customStats,
   shotClassifications,
   defaultPreRollSec = 10,
+  tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
+  tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
   onOpenGame,
   onOpenPlayer,
 }) => {
@@ -301,18 +324,34 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     selectedClassFilters,
   ]);
 
+  const filteredShotClipCount = useMemo(
+    () => groupEventsIntoClips(filteredShotEvents).length,
+    [filteredShotEvents]
+  );
+
   const openClipsForEvents = useCallback(
     (
       title: string,
-      subtitle: string | undefined,
+      subtitle: string | ((clipCount: number) => string) | undefined,
       sourceEvents: GameEvent[],
       initialEventId?: string
     ) => {
-      const items: SeasonClipItem[] = [];
-      for (const ev of sourceEvents) {
+      const playableEvents = sourceEvents.filter((ev) => {
         const g = gamesById.get(ev.gameId);
+        return Boolean(g && g.youtubeVideoId);
+      });
+      if (playableEvents.length === 0) return;
+
+      const groups = groupEventsIntoClips(playableEvents);
+      const items: SeasonClipItem[] = [];
+      for (const grp of groups) {
+        const g = gamesById.get(grp.primaryEvent.gameId);
         if (!g || !g.youtubeVideoId) continue;
-        items.push({ game: g, event: ev });
+        items.push({
+          game: g,
+          event: grp.primaryEvent,
+          relatedEvents: grp.relatedEvents,
+        });
       }
       if (items.length === 0) return;
       items.sort(
@@ -323,12 +362,18 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       const idx = initialEventId
         ? Math.max(
             0,
-            items.findIndex((c) => c.event.id === initialEventId)
+            items.findIndex(
+              (c) =>
+                c.event.id === initialEventId ||
+                (c.relatedEvents || []).some((re) => re.id === initialEventId)
+            )
           )
         : 0;
+      const resolvedSubtitle =
+        typeof subtitle === 'function' ? subtitle(items.length) : subtitle;
       setClipModal({
         title,
-        subtitle,
+        subtitle: resolvedSubtitle,
         clips: items,
         initialIndex: idx,
       });
@@ -354,7 +399,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     const matching = allRelevantEvents.filter((ev) => ev.tags.includes(row.playName));
     openClipsForEvents(
       `Spielzug: ${row.playName}`,
-      `${matching.length} Aktionen über alle Spiele`,
+      (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} über alle Spiele`,
       matching
     );
   };
@@ -368,7 +413,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     (ev: GameEvent) => {
       openClipsForEvents(
         shotChartModalTitle,
-        `${filteredShotEvents.length} gefilterte Würfe`,
+        (n) => (n === 1 ? '1 gefilterter Wurf-Clip' : `${n} gefilterte Würfe`),
         filteredShotEvents,
         ev.id
       );
@@ -414,10 +459,16 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     const padT = 20;
     const padB = 34;
 
-    const vals = trendPoints.map((p) => p[metric]);
-    const maxRaw = Math.max(...vals, metric === 'fgPct' || metric === 'fg3Pct' ? 100 : 10);
-    const maxVal =
-      metric === 'fgPct' || metric === 'fg3Pct' ? 100 : Math.ceil(maxRaw * 1.15);
+    const isPct = metric === 'fgPct' || metric === 'fg3Pct';
+    const isRatio = metric === 'ptsPerTsa';
+    const isTsa = metric === 'tsa';
+    const vals = trendPoints.map((p) => (p[metric] ?? 0) as number);
+    const maxRaw = Math.max(...vals, isPct ? 100 : isRatio ? 1.4 : 10);
+    const maxVal = isPct
+      ? 100
+      : isRatio
+      ? Math.max(1.2, Number((maxRaw * 1.15).toFixed(2)))
+      : Math.ceil(maxRaw * 1.15);
 
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
@@ -427,8 +478,9 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         trendPoints.length === 1
           ? padL + plotW / 2
           : padL + (idx / (trendPoints.length - 1)) * plotW;
-      const y = padT + plotH - (tp[metric] / Math.max(1, maxVal)) * plotH;
-      return { x, y, tp, val: tp[metric] };
+      const val = (tp[metric] ?? 0) as number;
+      const y = padT + plotH - (val / Math.max(0.1, maxVal)) * plotH;
+      return { x, y, tp, val };
     });
 
     const linePath = points
@@ -439,7 +491,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${padT + plotH} L ${points[0].x.toFixed(1)} ${padT + plotH} Z`
         : '';
 
-    return { w, h, padL, padR, padT, padB, plotH, maxVal, points, linePath, areaPath };
+    return { w, h, padL, padR, padT, padB, plotH, maxVal, isRatio, isTsa, points, linePath, areaPath };
   }, [trendPoints, metric]);
 
   const orderedGameBoxScores = useMemo(
@@ -493,7 +545,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         : teamLabel;
       openClipsForEvents(
         `${actorTitle} · ${game.title}`,
-        `${gameEvents.length} Aktionen am ${game.date}`,
+        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} am ${game.date}`,
         gameEvents
       );
     },
@@ -554,6 +606,19 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       </td>
       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
         {formatPct(avg.ftmTotal, avg.ftaTotal)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {avg.tsaPg.toFixed(1)}
+      </td>
+      <td
+        className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+        style={
+          avg.ptsPerTsa !== null
+            ? { color: getPtsPerTsaColor(avg.ptsPerTsa, tsaThresholds, tsaColors) }
+            : undefined
+        }
+      >
+        {formatPtsPerTsa(avg.ptsPerTsa)}
       </td>
       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
         {avg.orebPg.toFixed(1)}
@@ -638,7 +703,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
         {[
           {
             label: 'Spiele',
@@ -648,6 +713,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   teamAverages.ties > 0 ? `-${teamAverages.ties}` : ''
                 }`
               : undefined,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Punkte',
@@ -655,6 +721,23 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             sub: opponentAverages
               ? `Gegner: Ø ${opponentAverages.ppg.toFixed(1)}`
               : undefined,
+            valueColor: undefined as string | undefined,
+          },
+          {
+            label: 'PKT / TSA',
+            value: formatPtsPerTsa(teamAverages?.ptsPerTsa ?? null),
+            sub: opponentAverages
+              ? `TSA Ø ${teamAverages?.tsaPg.toFixed(1) ?? '0.0'} · Geg: ${formatPtsPerTsa(
+                  opponentAverages.ptsPerTsa
+                )}`
+              : teamAverages
+              ? `TSA: ${formatTsa(teamAverages.tsaTotal)}`
+              : undefined,
+            valueColor: getPtsPerTsaColor(
+              teamAverages?.ptsPerTsa ?? null,
+              tsaThresholds,
+              tsaColors
+            ),
           },
           {
             label: 'Feldwurf %',
@@ -665,6 +748,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   opponentAverages.fgaTotal
                 )}`
               : undefined,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Dreier %',
@@ -675,6 +759,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   opponentAverages.fg3aTotal
                 )}`
               : undefined,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Rebounds',
@@ -682,6 +767,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             sub: opponentAverages
               ? `Gegner: Ø ${opponentAverages.rebPg.toFixed(1)}`
               : undefined,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Assists',
@@ -689,14 +775,23 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             sub: opponentAverages
               ? `Gegner: Ø ${opponentAverages.astPg.toFixed(1)}`
               : undefined,
+            valueColor: undefined as string | undefined,
           },
         ].map((item) => (
           <div
             key={item.label}
             className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3"
+            style={
+              item.valueColor
+                ? { borderTopColor: item.valueColor, borderTopWidth: '2px' }
+                : undefined
+            }
           >
             <div className="text-xs text-slate-400">{item.label}</div>
-            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-100">
+            <div
+              className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-100"
+              style={item.valueColor ? { color: item.valueColor } : undefined}
+            >
               {item.value}
             </div>
             {item.sub && (
@@ -707,6 +802,11 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
           </div>
         ))}
       </div>
+
+      <TsaThresholdLegendBar
+        thresholds={tsaThresholds}
+        colors={tsaColors}
+      />
 
       {/* Team vs Opponent Season Averages */}
       {teamAverages && opponentAverages && (
@@ -737,6 +837,18 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">FT</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
+                  <th
+                    className="py-2.5 px-2.5 text-right font-mono"
+                    title="True Shooting Attempts (FGA + 0,44 × FTA)"
+                  >
+                    TSA
+                  </th>
+                  <th
+                    className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
+                    title="Punkte pro True Shooting Attempt (PTS / TSA)"
+                  >
+                    PKT/TSA
+                  </th>
                   <th className="py-2.5 px-2.5 text-right font-mono">OR</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">DR</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
@@ -827,6 +939,24 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                       ? `${teamAverages.ftPct - opponentAverages.ftPct >= 0 ? '+' : ''}${
                           teamAverages.ftPct - opponentAverages.ftPct
                         }%`
+                      : '–'}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-400">
+                    {formatSignedDiff(teamAverages.tsaPg - opponentAverages.tsaPg)}
+                  </td>
+                  <td
+                    className={`py-2 px-2.5 text-right font-semibold ${
+                      teamAverages.ptsPerTsa !== null && opponentAverages.ptsPerTsa !== null
+                        ? teamAverages.ptsPerTsa - opponentAverages.ptsPerTsa >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {teamAverages.ptsPerTsa !== null && opponentAverages.ptsPerTsa !== null
+                      ? `${
+                          teamAverages.ptsPerTsa - opponentAverages.ptsPerTsa >= 0 ? '+' : ''
+                        }${(teamAverages.ptsPerTsa - opponentAverages.ptsPerTsa).toFixed(2)}`
                       : '–'}
                   </td>
                   <td className="py-2 px-2.5 text-right text-slate-400">
@@ -945,7 +1075,12 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 {/* Horizontal Grid Lines */}
                 {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                   const y = chartGeom.padT + chartGeom.plotH * (1 - frac);
-                  const val = Math.round(chartGeom.maxVal * frac);
+                  const rawTick = chartGeom.maxVal * frac;
+                  const valLabel = chartGeom.isRatio
+                    ? rawTick.toFixed(2)
+                    : chartGeom.isTsa
+                    ? rawTick.toFixed(1)
+                    : String(Math.round(rawTick));
                   return (
                     <g key={frac}>
                       <line
@@ -964,7 +1099,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                         fontSize="10"
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        {val}
+                        {valLabel}
                       </text>
                     </g>
                   );
@@ -984,44 +1119,63 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   />
                 )}
 
-                {chartGeom.points.map((pt) => (
-                  <g
-                    key={pt.tp.gameId}
-                    onClick={() => onOpenGame(pt.tp.gameId)}
-                    className="cursor-pointer group"
-                  >
-                    <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r="5"
-                      fill="#0f172a"
-                      stroke="#f97316"
-                      strokeWidth="2.5"
-                    />
-                    <text
-                      x={pt.x}
-                      y={pt.y - 10}
-                      textAnchor="middle"
-                      fill="#f8fafc"
-                      fontSize="10"
-                      fontFamily="JetBrains Mono, monospace"
-                      fontWeight="600"
+                {chartGeom.points.map((pt) => {
+                  const formattedVal =
+                    metric === 'ptsPerTsa'
+                      ? formatPtsPerTsa(pt.tp.ptsPerTsa)
+                      : metric === 'tsa'
+                      ? formatTsa(pt.val)
+                      : `${pt.val}${activeMetricMeta.unit === '%' ? '%' : ''}`;
+                  const ptColor =
+                    metric === 'ptsPerTsa'
+                      ? getPtsPerTsaColor(
+                          pt.tp.ptsPerTsa,
+                          tsaThresholds,
+                          tsaColors
+                        ) || '#f97316'
+                      : '#f97316';
+                  const textFill =
+                    metric === 'ptsPerTsa' && pt.tp.ptsPerTsa !== null
+                      ? ptColor
+                      : '#f8fafc';
+                  return (
+                    <g
+                      key={pt.tp.gameId}
+                      onClick={() => onOpenGame(pt.tp.gameId)}
+                      className="cursor-pointer group"
                     >
-                      {pt.val}
-                      {activeMetricMeta.unit === '%' ? '%' : ''}
-                    </text>
-                    <text
-                      x={pt.x}
-                      y={chartGeom.h - 10}
-                      textAnchor="middle"
-                      fill="#94a3b8"
-                      fontSize="9.5"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      {pt.tp.date.slice(5)}
-                    </text>
-                  </g>
-                ))}
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="5"
+                        fill="#0f172a"
+                        stroke={ptColor}
+                        strokeWidth="2.5"
+                      />
+                      <text
+                        x={pt.x}
+                        y={pt.y - 10}
+                        textAnchor="middle"
+                        fill={textFill}
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight="600"
+                      >
+                        {formattedVal}
+                      </text>
+                      <text
+                        x={pt.x}
+                        y={chartGeom.h - 10}
+                        textAnchor="middle"
+                        fill="#94a3b8"
+                        fontSize="9.5"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {pt.tp.date.slice(5)}
+                      </text>
+                    </g>
+                  );
+                })}
               </svg>
             </div>
           )}
@@ -1118,7 +1272,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 onClick={() =>
                   openClipsForEvents(
                     shotChartModalTitle,
-                    `${filteredShotEvents.length} gefilterte Würfe`,
+                    (n) => (n === 1 ? '1 gefilterter Wurf-Clip' : `${n} gefilterte Würfe`),
                     filteredShotEvents
                   )
                 }
@@ -1126,7 +1280,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 title="Alle gefilterten Würfe als Video-Playlist abspielen"
               >
                 <Play className="w-3 h-3 fill-current" />
-                <span>Clips ({filteredShotEvents.length})</span>
+                <span>Clips ({filteredShotClipCount})</span>
               </button>
             )}
           </div>
@@ -1188,6 +1342,8 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         title="Spielzug-Auswertung über alle Spiele"
         subtitle="Klicke auf einen Spielzug, um den Saison Shot Chart zu filtern, oder auf „Clips“, um die Szenen direkt abzuspielen."
         selectedPlayFilter={selectedPlayFilter}
+        tsaThresholds={tsaThresholds}
+        tsaColors={tsaColors}
         onSelectPlay={handleSelectPlay}
         onOpenPlayClips={handleOpenPlayClips}
       />
@@ -1214,6 +1370,10 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   <th className="py-2.5 px-3 text-right font-mono">2PT</th>
                   <th className="py-2.5 px-3 text-right font-mono">3PT</th>
                   <th className="py-2.5 px-3 text-right font-mono">PTS</th>
+                  <th className="py-2.5 px-3 text-right font-mono">TSA</th>
+                  <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                    PKT/TSA
+                  </th>
                   <th className="py-2.5 px-3 text-right">Clips</th>
                 </tr>
               </thead>
@@ -1259,6 +1419,25 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
                         {row.pts}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                        {formatTsa(row.tsa)}
+                      </td>
+                      <td
+                        className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
+                        style={
+                          row.ptsPerTsa !== null
+                            ? {
+                                color: getPtsPerTsaColor(
+                                  row.ptsPerTsa,
+                                  tsaThresholds,
+                                  tsaColors
+                                ),
+                              }
+                            : undefined
+                        }
+                      >
+                        {formatPtsPerTsa(row.ptsPerTsa)}
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <button
@@ -1387,6 +1566,18 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
                 <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
                 <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
+                <th
+                  className="py-2.5 px-2.5 text-right font-mono"
+                  title="True Shooting Attempts pro Spiel (FGA + 0,44 × FTA)"
+                >
+                  TSA/G
+                </th>
+                <th
+                  className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
+                  title="Punkte pro True Shooting Attempt (PTS / TSA)"
+                >
+                  PKT/TSA
+                </th>
                 <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
                 {visibleCustomStats.map((cs) => (
                   <th key={cs.id} className="py-2.5 px-2.5 text-right font-mono">
@@ -1400,7 +1591,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
               {playerAverages.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={15 + visibleCustomStats.length}
+                    colSpan={17 + visibleCustomStats.length}
                     className="py-10 text-center text-xs text-slate-500"
                   >
                     Noch keine Spielerstatistiken über Spiele hinweg erfasst.
@@ -1474,6 +1665,28 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                     <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
                       {formatPct(row.ftm, row.fta)}
                     </td>
+                    <td
+                      className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                      title={`TSA gesamt: ${formatTsa(row.tsaTotal)}`}
+                    >
+                      {row.tsaPg.toFixed(1)}
+                    </td>
+                    <td
+                      className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                      style={
+                        row.ptsPerTsa !== null
+                          ? {
+                              color: getPtsPerTsaColor(
+                                row.ptsPerTsa,
+                                tsaThresholds,
+                                tsaColors
+                              ),
+                            }
+                          : undefined
+                      }
+                    >
+                      {formatPtsPerTsa(row.ptsPerTsa)}
+                    </td>
                     <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
                       {row.pirAvg}
                     </td>
@@ -1494,7 +1707,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                           );
                           openClipsForEvents(
                             `#${row.jerseyNumber} ${row.name}`,
-                            `${matching.length} Aktionen in ${row.gamesPlayed} Spielen`,
+                            (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} in ${row.gamesPlayed} Spielen`,
                             matching
                           );
                         }}
@@ -1602,6 +1815,11 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                       <span className="text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300 shrink-0">
                         {gbs.targetSide === 'home' ? 'Heim' : 'Auswärts'}
                       </span>
+                      {gbs.game.manualBoxScore && (
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/35 text-orange-300 shrink-0">
+                          Manueller Box Score
+                        </span>
+                      )}
                       <span className="text-sm font-semibold font-display text-slate-100 truncate">
                         {gbs.targetSide === 'home' ? 'vs.' : '@'} {gbs.oppTeamName}
                       </span>
@@ -1646,6 +1864,9 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                         rows={gbs.teamRows}
                         totals={gbs.teamTotals}
                         customStats={customStats}
+                        tsaThresholds={tsaThresholds}
+                        tsaColors={tsaColors}
+                        manualMode={Boolean(gbs.game.manualBoxScore)}
                         onFilterByPlayer={(playerId, eventTypes) =>
                           openGameBoxScoreClips(
                             gbs.game,
@@ -1665,6 +1886,9 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                           rows={gbs.oppRows}
                           totals={gbs.oppTotals}
                           customStats={customStats}
+                          tsaThresholds={tsaThresholds}
+                          tsaColors={tsaColors}
+                          manualMode={Boolean(gbs.game.manualBoxScore)}
                           onFilterByPlayer={(playerId, eventTypes) =>
                             openGameBoxScoreClips(
                               gbs.game,

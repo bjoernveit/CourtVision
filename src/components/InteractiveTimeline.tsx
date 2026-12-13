@@ -1,6 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import type { GameEvent, Player } from '../types/basketball';
+import { groupEventsIntoClips } from '../lib/stats';
 import { EVENT_TYPE_LABELS, formatVideoTime } from '../lib/validation';
 
 interface InteractiveTimelineProps {
@@ -50,28 +51,38 @@ export const InteractiveTimeline: React.FC<InteractiveTimelineProps> = React.mem
     return base;
   }, [preRollSec]);
 
-  const activeIdx = useMemo(
-    () => filteredEvents.findIndex((e) => e.id === activeEventId),
-    [filteredEvents, activeEventId]
+  const clipGroups = useMemo(
+    () => groupEventsIntoClips(filteredEvents),
+    [filteredEvents]
+  );
+
+  const activeGroupIdx = useMemo(
+    () =>
+      clipGroups.findIndex((g) =>
+        g.allEvents.some((e) => e.id === activeEventId)
+      ),
+    [clipGroups, activeEventId]
   );
 
   const jumpPrev = () => {
-    if (filteredEvents.length === 0) return;
-    if (activeIdx > 0) {
-      onSelectEvent(filteredEvents[activeIdx - 1]);
+    if (clipGroups.length === 0) return;
+    if (activeGroupIdx > 0) {
+      onSelectEvent(clipGroups[activeGroupIdx - 1].primaryEvent);
     } else {
-      const prev = [...filteredEvents].reverse().find((e) => e.timestampSec < currentTime - 1);
-      onSelectEvent(prev || filteredEvents[0]);
+      const prev = [...clipGroups]
+        .reverse()
+        .find((g) => g.primaryEvent.timestampSec < currentTime - 1);
+      onSelectEvent((prev || clipGroups[0]).primaryEvent);
     }
   };
 
   const jumpNext = () => {
-    if (filteredEvents.length === 0) return;
-    if (activeIdx !== -1 && activeIdx < filteredEvents.length - 1) {
-      onSelectEvent(filteredEvents[activeIdx + 1]);
+    if (clipGroups.length === 0) return;
+    if (activeGroupIdx !== -1 && activeGroupIdx < clipGroups.length - 1) {
+      onSelectEvent(clipGroups[activeGroupIdx + 1].primaryEvent);
     } else {
-      const next = filteredEvents.find((e) => e.timestampSec > currentTime + 1);
-      onSelectEvent(next || filteredEvents[0]);
+      const next = clipGroups.find((g) => g.primaryEvent.timestampSec > currentTime + 1);
+      onSelectEvent((next || clipGroups[0]).primaryEvent);
     }
   };
 
@@ -89,7 +100,7 @@ export const InteractiveTimeline: React.FC<InteractiveTimelineProps> = React.mem
           <span className="font-semibold text-slate-200">Video-Zeitleiste</span>
           <span className="text-slate-500">·</span>
           <span className="text-slate-400 font-mono tabular-nums">
-            {filteredEvents.length} von {events.length} Aktionen sichtbar
+            {clipGroups.length} {clipGroups.length === 1 ? 'Clip' : 'Clips'} ({filteredEvents.length} von {events.length} Aktionen)
           </span>
         </div>
 

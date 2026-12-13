@@ -18,6 +18,7 @@ import type {
   EventType,
   Game,
   GameEvent,
+  ManualBoxScoreEntry,
   Player,
   PlayerPosition,
   PlayOutcome,
@@ -36,6 +37,9 @@ import {
   generateSafeId,
   LIMITS,
   sanitizeHexColor,
+  sanitizeManualBoxScoreEntries,
+  sanitizePtsPerTsaColors,
+  sanitizePtsPerTsaThresholds,
   sanitizeString,
 } from './validation';
 
@@ -162,6 +166,8 @@ export async function fetchUserSettings(uid: string): Promise<UserSettings> {
         d.defaultAwayTrackingMode === 'players' || d.defaultAwayTrackingMode === 'team_only'
           ? d.defaultAwayTrackingMode
           : DEFAULT_USER_SETTINGS.defaultAwayTrackingMode,
+      ptsPerTsaThresholds: sanitizePtsPerTsaThresholds(d.ptsPerTsaThresholds),
+      ptsPerTsaColors: sanitizePtsPerTsaColors(d.ptsPerTsaColors),
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
@@ -218,6 +224,12 @@ export async function saveUserSettings(
   }
   if (next.defaultAwayTrackingMode !== undefined) {
     clean.defaultAwayTrackingMode = next.defaultAwayTrackingMode;
+  }
+  if (next.ptsPerTsaThresholds !== undefined) {
+    clean.ptsPerTsaThresholds = sanitizePtsPerTsaThresholds(next.ptsPerTsaThresholds);
+  }
+  if (next.ptsPerTsaColors !== undefined) {
+    clean.ptsPerTsaColors = sanitizePtsPerTsaColors(next.ptsPerTsaColors);
   }
 
   try {
@@ -509,17 +521,19 @@ export async function saveGame(
     awayTrackingMode: TrackingMode;
     awayPlayerIds: string[];
     notes: string;
+    manualBoxScore?: boolean;
   }
 ): Promise<Game> {
   const id = input.id || generateSafeId('game');
   const path = `games/${id}`;
-  const videoId = extractYouTubeVideoId(input.youtubeUrl) || 'dQw4w9WgXcQ';
+  const cleanUrl = sanitizeString(input.youtubeUrl, LIMITS.YOUTUBE_URL_MAX);
+  const videoId = cleanUrl ? extractYouTubeVideoId(cleanUrl) || '' : '';
 
-  const payload = {
+  const payload: Omit<Game, 'id' | 'ownerId' | 'createdAt' | 'updatedAt' | 'manualHomeBoxScore' | 'manualAwayBoxScore'> = {
     title: sanitizeString(input.title, LIMITS.GAME_TITLE_MAX) || 'Basketball Spiel',
     date: sanitizeString(input.date, 20) || new Date().toISOString().slice(0, 10),
     competition: sanitizeString(input.competition, LIMITS.GAME_COMPETITION_MAX),
-    youtubeUrl: sanitizeString(input.youtubeUrl, LIMITS.YOUTUBE_URL_MAX),
+    youtubeUrl: cleanUrl,
     youtubeVideoId: videoId,
     homeTeamId: sanitizeString(input.homeTeamId, 128),
     homeTeamName: sanitizeString(input.homeTeamName, LIMITS.TEAM_NAME_MAX) || 'Heimteam',
@@ -532,6 +546,7 @@ export async function saveGame(
     awayTrackingMode: input.awayTrackingMode,
     awayPlayerIds: input.awayPlayerIds.slice(0, LIMITS.GAME_PLAYERS_MAX),
     notes: sanitizeString(input.notes, LIMITS.GAME_NOTES_MAX),
+    manualBoxScore: Boolean(input.manualBoxScore),
   };
 
   try {
@@ -540,6 +555,10 @@ export async function saveGame(
         ...payload,
         updatedAt: serverTimestamp(),
       });
+      const updatedSnap = await getDoc(doc(db, 'games', id));
+      if (updatedSnap.exists()) {
+        return { id: updatedSnap.id, ...(updatedSnap.data() as Omit<Game, 'id'>) };
+      }
     } else {
       await setDoc(doc(db, 'games', id), {
         ownerId: uid,
@@ -551,6 +570,50 @@ export async function saveGame(
     return { id, ownerId: uid, ...payload };
   } catch (err) {
     handleFirestoreError(err, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function updateGameManualBoxScore(
+  gameId: string,
+  updates: {
+    manualBoxScore?: boolean;
+    manualHomeBoxScore?: ManualBoxScoreEntry[];
+    manualAwayBoxScore?: ManualBoxScoreEntry[];
+  }
+): Promise<{
+  manualBoxScore?: boolean;
+  manualHomeBoxScore?: ManualBoxScoreEntry[];
+  manualAwayBoxScore?: ManualBoxScoreEntry[];
+}> {
+  const path = `games/${gameId}`;
+  const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  const result: {
+    manualBoxScore?: boolean;
+    manualHomeBoxScore?: ManualBoxScoreEntry[];
+    manualAwayBoxScore?: ManualBoxScoreEntry[];
+  } = {};
+
+  if (updates.manualBoxScore !== undefined) {
+    const val = Boolean(updates.manualBoxScore);
+    clean.manualBoxScore = val;
+    result.manualBoxScore = val;
+  }
+  if (updates.manualHomeBoxScore !== undefined) {
+    const val = sanitizeManualBoxScoreEntries(updates.manualHomeBoxScore);
+    clean.manualHomeBoxScore = val;
+    result.manualHomeBoxScore = val;
+  }
+  if (updates.manualAwayBoxScore !== undefined) {
+    const val = sanitizeManualBoxScoreEntries(updates.manualAwayBoxScore);
+    clean.manualAwayBoxScore = val;
+    result.manualAwayBoxScore = val;
+  }
+
+  try {
+    await updateDoc(doc(db, 'games', gameId), clean);
+    return result;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

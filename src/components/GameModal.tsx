@@ -28,6 +28,7 @@ interface GameModalProps {
     awayTrackingMode: TrackingMode;
     awayPlayerIds: string[];
     notes: string;
+    manualBoxScore?: boolean;
   }) => Promise<void>;
 }
 
@@ -58,6 +59,7 @@ export const GameModal: React.FC<GameModalProps> = ({
   const [awayTeamColor, setAwayTeamColor] = useState('#38bdf8');
   const [awayTrackingMode, setAwayTrackingMode] = useState<TrackingMode>(defaultAwayTrackingMode);
   const [awayPlayerIds, setAwayPlayerIds] = useState<string[]>([]);
+  const [manualBoxScore, setManualBoxScore] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -81,6 +83,7 @@ export const GameModal: React.FC<GameModalProps> = ({
       setAwayTeamColor(initialGame.awayTeamColor);
       setAwayTrackingMode(initialGame.awayTrackingMode);
       setAwayPlayerIds(initialGame.awayPlayerIds);
+      setManualBoxScore(Boolean(initialGame.manualBoxScore));
     } else {
       const defaultTeam = teams[0];
       setTitle('');
@@ -98,6 +101,7 @@ export const GameModal: React.FC<GameModalProps> = ({
       setAwayTeamColor('#38bdf8');
       setAwayTrackingMode(defaultAwayTrackingMode);
       setAwayPlayerIds([]);
+      setManualBoxScore(false);
     }
   }, [isOpen, initialGame, teams, defaultHomeTrackingMode, defaultAwayTrackingMode]);
 
@@ -146,7 +150,12 @@ export const GameModal: React.FC<GameModalProps> = ({
     e.preventDefault();
     setErrorMsg('');
 
-    if (!extractedId) {
+    const trimmedUrl = youtubeUrl.trim();
+    if (trimmedUrl && !extractedId) {
+      setErrorMsg('Bitte gib einen gültigen YouTube-Link oder eine YouTube-Video-ID ein.');
+      return;
+    }
+    if (!manualBoxScore && !trimmedUrl) {
       setErrorMsg('Bitte gib einen gültigen YouTube-Link oder eine YouTube-Video-ID ein.');
       return;
     }
@@ -161,7 +170,7 @@ export const GameModal: React.FC<GameModalProps> = ({
         title: computedTitle,
         date,
         competition,
-        youtubeUrl: youtubeUrl.trim(),
+        youtubeUrl: trimmedUrl,
         homeTeamId,
         homeTeamName: homeTeamName.trim() || 'Heimteam',
         homeTeamColor,
@@ -173,6 +182,7 @@ export const GameModal: React.FC<GameModalProps> = ({
         awayTrackingMode,
         awayPlayerIds: awayTrackingMode === 'team_only' ? [] : awayPlayerIds,
         notes,
+        manualBoxScore,
       });
       onClose();
     } catch (err) {
@@ -209,13 +219,13 @@ export const GameModal: React.FC<GameModalProps> = ({
           {/* YouTube Link */}
           <div className="space-y-2">
             <label className="block text-xs font-medium text-slate-300">
-              YouTube Video-Link *
+              {manualBoxScore ? 'YouTube Video-Link (optional)' : 'YouTube Video-Link *'}
             </label>
             <div className="relative">
               <Youtube className="w-4 h-4 text-rose-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                required
+                required={!manualBoxScore}
                 value={youtubeUrl}
                 onChange={(e) => setYoutubeUrl(e.target.value)}
                 placeholder="https://www.youtube.com/watch?v=... oder https://youtu.be/..."
@@ -241,6 +251,48 @@ export const GameModal: React.FC<GameModalProps> = ({
                 )}
               </div>
             )}
+          </div>
+
+          {/* Box Score Source Mode */}
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-200">
+                Box-Score-Quelle
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Jederzeit im Spiel umschaltbar
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setManualBoxScore(false)}
+                className={`text-left p-2.5 rounded-lg border transition-colors ${
+                  !manualBoxScore
+                    ? 'bg-orange-500/15 border-orange-500/60 text-slate-100'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="text-xs font-semibold">Aus Zeitleiste berechnen</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Werte werden automatisch aus den erfassten Video-Events summiert.
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setManualBoxScore(true)}
+                className={`text-left p-2.5 rounded-lg border transition-colors ${
+                  manualBoxScore
+                    ? 'bg-orange-500/15 border-orange-500/60 text-slate-100'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="text-xs font-semibold">Box Score direkt pflegen</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Vorhandene Spiel-Statistiken direkt eintragen; Video &amp; Clips bleiben optional nutzbar.
+                </div>
+              </button>
+            </div>
           </div>
 
           {/* Game Meta */}

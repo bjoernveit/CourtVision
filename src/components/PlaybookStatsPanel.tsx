@@ -1,7 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpDown, Play, Target } from 'lucide-react';
 import type { GameEvent } from '../types/basketball';
-import { computePlaybookStats, formatPct, type PlayStatsRow } from '../lib/stats';
+import {
+  computePlaybookStats,
+  formatPct,
+  formatPtsPerTsa,
+  formatTsa,
+  getPtsPerTsaColor,
+  type PlayStatsRow,
+} from '../lib/stats';
+import {
+  DEFAULT_PTS_PER_TSA_COLORS,
+  DEFAULT_PTS_PER_TSA_THRESHOLDS,
+} from '../lib/validation';
 
 interface PlaybookStatsPanelProps {
   events: GameEvent[];
@@ -11,11 +22,13 @@ interface PlaybookStatsPanelProps {
   awayTeamName?: string;
   showTeamToggle?: boolean;
   selectedPlayFilter?: string;
+  tsaThresholds?: [number, number, number];
+  tsaColors?: [string, string, string, string];
   onSelectPlay?: (row: PlayStatsRow) => void;
   onOpenPlayClips?: (row: PlayStatsRow) => void;
 }
 
-type SortKey = 'evaluatedRuns' | 'successRatePct' | 'ppp' | 'pts';
+type SortKey = 'evaluatedRuns' | 'successRatePct' | 'ppp' | 'ptsPerTsa' | 'pts';
 
 export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
   ({
@@ -26,6 +39,8 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
     awayTeamName,
     showTeamToggle = false,
     selectedPlayFilter = '',
+    tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
+    tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
     onSelectPlay,
     onOpenPlayClips,
   }) => {
@@ -46,6 +61,10 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
           if (bv !== av) return bv - av;
         } else if (sortKey === 'ppp') {
           if (b.ppp !== a.ppp) return b.ppp - a.ppp;
+        } else if (sortKey === 'ptsPerTsa') {
+          const av = a.ptsPerTsa ?? -1;
+          const bv = b.ptsPerTsa ?? -1;
+          if (bv !== av) return bv - av;
         } else if (sortKey === 'pts') {
           if (b.pts !== a.pts) return b.pts - a.pts;
         } else {
@@ -112,6 +131,7 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
                   { key: 'evaluatedRuns', label: 'Häufigkeit' },
                   { key: 'successRatePct', label: 'Erfolg %' },
                   { key: 'ppp', label: 'PPP' },
+                  { key: 'ptsPerTsa', label: 'PKT/TSA' },
                   { key: 'pts', label: 'Punkte' },
                 ] as const
               ).map((opt) => (
@@ -206,6 +226,18 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
                   <th className="py-2.5 px-3 text-right font-mono">Erfolgsquote</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">PPP</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
+                  <th
+                    className="py-2.5 px-2.5 text-right font-mono"
+                    title="True Shooting Attempts (FGA + 0,44 × FTA)"
+                  >
+                    TSA
+                  </th>
+                  <th
+                    className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
+                    title="Punkte pro True Shooting Attempt (PTS / TSA)"
+                  >
+                    PKT/TSA
+                  </th>
                   <th className="py-2.5 px-2.5 text-right font-mono">FG / eFG%</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">3PT</th>
                   <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
@@ -252,7 +284,7 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         <div className="font-medium text-slate-100">{row.playName}</div>
                         <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {row.clipCount} Markierungen
+                          {row.clipCount} {row.clipCount === 1 ? 'Clip' : 'Clips'}
                         </div>
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200 font-medium">
@@ -281,6 +313,19 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-100">
                         {row.pts}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                        {formatTsa(row.tsa)}
+                      </td>
+                      <td
+                        className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                        style={
+                          row.ptsPerTsa !== null
+                            ? { color: getPtsPerTsaColor(row.ptsPerTsa, tsaThresholds, tsaColors) }
+                            : undefined
+                        }
+                      >
+                        {formatPtsPerTsa(row.ptsPerTsa)}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
                         {row.fga > 0

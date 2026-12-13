@@ -17,10 +17,20 @@ import type {
 import {
   computePlayerProfileAnalytics,
   computePlaybookStats,
+  computePtsPerTsa,
   computeShotClassificationStats,
+  computeTSA,
   formatPct,
+  formatPtsPerTsa,
+  formatTsa,
+  getPtsPerTsaColor,
+  groupEventsIntoClips,
   type PlayStatsRow,
 } from '../lib/stats';
+import {
+  DEFAULT_PTS_PER_TSA_COLORS,
+  DEFAULT_PTS_PER_TSA_THRESHOLDS,
+} from '../lib/validation';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
 import { SeasonClipModal, type SeasonClipItem } from './SeasonClipModal';
@@ -35,6 +45,8 @@ interface PlayerProfilePageProps {
   customStats: CustomStat[];
   shotClassifications: ShotClassification[];
   defaultPreRollSec?: number;
+  tsaThresholds?: [number, number, number];
+  tsaColors?: [string, string, string, string];
   selectedPlayerId: string;
   onSelectPlayerId: (id: string) => void;
   teamFilter: string;
@@ -48,10 +60,21 @@ interface PlayerProfilePageProps {
   ) => void;
 }
 
-type PlayerTrendMetric = 'pts' | 'pir' | 'fgPct' | 'fg3Pct' | 'reb' | 'ast' | 'tov';
+type PlayerTrendMetric =
+  | 'pts'
+  | 'ptsPerTsa'
+  | 'tsa'
+  | 'pir'
+  | 'fgPct'
+  | 'fg3Pct'
+  | 'reb'
+  | 'ast'
+  | 'tov';
 
 const TREND_OPTIONS: { key: PlayerTrendMetric; label: string; unit: string }[] = [
   { key: 'pts', label: 'Punkte (PTS)', unit: 'PTS' },
+  { key: 'ptsPerTsa', label: 'Punkte pro TSA (PKT/TSA)', unit: 'PKT/TSA' },
+  { key: 'tsa', label: 'True Shooting Attempts (TSA)', unit: 'TSA' },
   { key: 'pir', label: 'Effizienz (EFF)', unit: 'EFF' },
   { key: 'fgPct', label: 'Feldwurfquote (FG%)', unit: '%' },
   { key: 'fg3Pct', label: 'Dreierquote (3P%)', unit: '%' },
@@ -70,6 +93,8 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
   customStats,
   shotClassifications,
   defaultPreRollSec = 10,
+  tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
+  tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
   selectedPlayerId,
   onSelectPlayerId,
   teamFilter,
@@ -248,18 +273,47 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
     return { total, rows };
   }, [playerEvents]);
 
+  const playablePlayerEvents = useMemo(
+    () =>
+      playerEvents.filter((ev) =>
+        Boolean(gamesById.get(ev.gameId)?.youtubeVideoId)
+      ),
+    [playerEvents, gamesById]
+  );
+
+  const allPlayerClipCount = useMemo(
+    () => groupEventsIntoClips(playablePlayerEvents).length,
+    [playablePlayerEvents]
+  );
+
+  const filteredShotClipCount = useMemo(
+    () => groupEventsIntoClips(filteredShotEvents).length,
+    [filteredShotEvents]
+  );
+
   const openClipsForEvents = useCallback(
     (
       title: string,
-      subtitle: string | undefined,
+      subtitle: string | ((clipCount: number) => string) | undefined,
       sourceEvents: GameEvent[],
       initialEventId?: string
     ) => {
-      const items: SeasonClipItem[] = [];
-      for (const ev of sourceEvents) {
+      const playableEvents = sourceEvents.filter((ev) => {
         const g = gamesById.get(ev.gameId);
+        return Boolean(g && g.youtubeVideoId);
+      });
+      if (playableEvents.length === 0) return;
+
+      const groups = groupEventsIntoClips(playableEvents);
+      const items: SeasonClipItem[] = [];
+      for (const grp of groups) {
+        const g = gamesById.get(grp.primaryEvent.gameId);
         if (!g || !g.youtubeVideoId) continue;
-        items.push({ game: g, event: ev });
+        items.push({
+          game: g,
+          event: grp.primaryEvent,
+          relatedEvents: grp.relatedEvents,
+        });
       }
       if (items.length === 0) return;
       items.sort(
@@ -270,12 +324,18 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
       const idx = initialEventId
         ? Math.max(
             0,
-            items.findIndex((c) => c.event.id === initialEventId)
+            items.findIndex(
+              (c) =>
+                c.event.id === initialEventId ||
+                (c.relatedEvents || []).some((re) => re.id === initialEventId)
+            )
           )
         : 0;
+      const resolvedSubtitle =
+        typeof subtitle === 'function' ? subtitle(items.length) : subtitle;
       setClipModal({
         title,
-        subtitle,
+        subtitle: resolvedSubtitle,
         clips: items,
         initialIndex: idx,
       });
@@ -287,7 +347,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
     (ev: GameEvent) => {
       openClipsForEvents(
         `${player ? `#${player.jerseyNumber || '–'} ${player.name}` : 'Spieler'} – Shot Chart`,
-        `${filteredShotEvents.length} gefilterte Würfe`,
+        (n) => (n === 1 ? '1 gefilterter Wurf-Clip' : `${n} gefilterte Würfe`),
         filteredShotEvents,
         ev.id
       );
@@ -303,7 +363,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
     const matching = playerEvents.filter((ev) => ev.tags.includes(row.playName));
     openClipsForEvents(
       `${player?.name || 'Spieler'} · Spielzug: ${row.playName}`,
-      `${matching.length} Aktionen`,
+      (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'}`,
       matching
     );
   };
@@ -329,7 +389,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
         : 'Spieler';
       openClipsForEvents(
         `${actorTitle} · ${game.title}`,
-        `${matching.length} Aktionen am ${game.date}`,
+        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} am ${game.date}`,
         matching
       );
     },
@@ -346,6 +406,9 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
         date: log.game.date,
         oppTeamName: log.oppTeamName,
         pts: s.pts,
+        tsa: s.tsa,
+        ptsPerTsa: s.ptsPerTsa ?? 0,
+        rawPtsPerTsa: s.ptsPerTsa,
         pir: s.pir,
         fgPct,
         fg3Pct,
@@ -366,11 +429,17 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
 
     const vals = trendSeries.map((p) => p[metric]);
     const isPct = metric === 'fgPct' || metric === 'fg3Pct';
+    const isRatio = metric === 'ptsPerTsa';
+    const isTsa = metric === 'tsa';
     const rawMin = vals.length > 0 ? Math.min(...vals) : 0;
-    const minVal = isPct ? 0 : Math.min(0, Math.floor(rawMin * 1.1));
-    const rawMax = Math.max(...vals, isPct ? 100 : 10);
-    const maxVal = isPct ? 100 : Math.max(minVal + 5, Math.ceil(rawMax * 1.15));
-    const span = Math.max(1, maxVal - minVal);
+    const minVal = isPct || isRatio || isTsa ? 0 : Math.min(0, Math.floor(rawMin * 1.1));
+    const rawMax = Math.max(...vals, isPct ? 100 : isRatio ? 1.4 : 10);
+    const maxVal = isPct
+      ? 100
+      : isRatio
+      ? Math.max(1.2, Number((rawMax * 1.15).toFixed(2)))
+      : Math.max(minVal + 5, Math.ceil(rawMax * 1.15));
+    const span = Math.max(0.1, maxVal - minVal);
 
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
@@ -395,10 +464,17 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
         ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${points[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
         : '';
 
-    const ticks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
-      y: padT + plotH * (1 - frac),
-      val: Math.round(minVal + span * frac),
-    }));
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+      const rawTick = minVal + span * frac;
+      return {
+        y: padT + plotH * (1 - frac),
+        label: isRatio
+          ? rawTick.toFixed(2)
+          : isTsa
+          ? rawTick.toFixed(1)
+          : String(Math.round(rawTick)),
+      };
+    });
 
     return {
       w,
@@ -541,27 +617,30 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
             </select>
           )}
 
-          {playerEvents.length > 0 && (
+          {allPlayerClipCount > 0 && (
             <button
               type="button"
               onClick={() =>
                 openClipsForEvents(
                   `${player ? `#${player.jerseyNumber || '–'} ${player.name}` : 'Spieler'} – Alle Clips`,
-                  `${playerEvents.length} Aktionen in ${summary.gamesPlayed} ${summary.gamesPlayed === 1 ? 'Spiel' : 'Spielen'}`,
-                  playerEvents
+                  (n) =>
+                    `${n} ${n === 1 ? 'Clip' : 'Clips'} in ${summary.gamesPlayed} ${
+                      summary.gamesPlayed === 1 ? 'Spiel' : 'Spielen'
+                    }`,
+                  playablePlayerEvents
                 )
               }
               className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Alle Clips ({playerEvents.length})</span>
+              <span>Alle Clips ({allPlayerClipCount})</span>
             </button>
           )}
         </div>
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
         {[
           {
             label: 'Spiele',
@@ -572,11 +651,23 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     summary.ties > 0 ? `-${summary.ties}` : ''
                   }`
                 : 'Noch keine Einsätze',
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Punkte',
             value: summary.ppg.toFixed(1),
             sub: `Gesamt: ${summary.ptsTotal} · Best: ${summary.ptsHigh}`,
+            valueColor: undefined as string | undefined,
+          },
+          {
+            label: 'PKT / TSA',
+            value: formatPtsPerTsa(summary.ptsPerTsa),
+            sub: `TSA: ${formatTsa(summary.tsaTotal)} (Ø ${summary.tsaPg.toFixed(1)})`,
+            valueColor: getPtsPerTsaColor(
+              summary.ptsPerTsa,
+              tsaThresholds,
+              tsaColors
+            ),
           },
           {
             label: 'Quoten (FG/3P/FT)',
@@ -585,16 +676,19 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
               summary.ftm,
               summary.fta
             )}`,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Rebounds',
             value: summary.rpg.toFixed(1),
             sub: `OR: ${summary.orebPg.toFixed(1)} · DR: ${summary.drebPg.toFixed(1)}`,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Assists / TOV',
             value: summary.apg.toFixed(1),
             sub: `TOV: ${summary.tpg.toFixed(1)} · STL: ${summary.spg.toFixed(1)}`,
+            valueColor: undefined as string | undefined,
           },
           {
             label: 'Ø Effizienz (EFF)',
@@ -602,14 +696,23 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
             sub: `Best: ${summary.pirHigh} · TS%: ${
               summary.fga + summary.fta > 0 ? `${summary.tsPct}%` : '–'
             }`,
+            valueColor: undefined as string | undefined,
           },
         ].map((item) => (
           <div
             key={item.label}
             className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3"
+            style={
+              item.valueColor
+                ? { borderTopColor: item.valueColor, borderTopWidth: '2px' }
+                : undefined
+            }
           >
             <div className="text-xs text-slate-400">{item.label}</div>
-            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-100">
+            <div
+              className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-100"
+              style={item.valueColor ? { color: item.valueColor } : undefined}
+            >
               {item.value}
             </div>
             <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
@@ -687,7 +790,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         fontSize="10"
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        {tick.val}
+                        {tick.label}
                       </text>
                     </g>
                   ))}
@@ -717,47 +820,67 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     />
                   )}
 
-                  {chartGeom.points.map((pt) => (
-                    <g
-                      key={pt.tp.gameId}
-                      onClick={() => onOpenGame(pt.tp.gameId)}
-                      className="cursor-pointer group"
-                    >
-                      <title>{`${pt.tp.date} vs. ${pt.tp.oppTeamName}: ${pt.val}${
-                        activeMetricMeta.unit === '%' ? '%' : ` ${activeMetricMeta.unit}`
-                      }`}</title>
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r="5"
-                        fill="#0f172a"
-                        stroke="#f97316"
-                        strokeWidth="2.5"
-                      />
-                      <text
-                        x={pt.x}
-                        y={pt.y - 10}
-                        textAnchor="middle"
-                        fill="#f8fafc"
-                        fontSize="10"
-                        fontFamily="JetBrains Mono, monospace"
-                        fontWeight="600"
+                  {chartGeom.points.map((pt) => {
+                    const formattedVal =
+                      metric === 'ptsPerTsa'
+                        ? formatPtsPerTsa(pt.tp.rawPtsPerTsa)
+                        : metric === 'tsa'
+                        ? formatTsa(pt.val)
+                        : `${pt.val}${activeMetricMeta.unit === '%' ? '%' : ''}`;
+                    const ptColor =
+                      metric === 'ptsPerTsa'
+                        ? getPtsPerTsaColor(
+                            pt.tp.rawPtsPerTsa,
+                            tsaThresholds,
+                            tsaColors
+                          ) || '#f97316'
+                        : '#f97316';
+                    const textFill =
+                      metric === 'ptsPerTsa' && pt.tp.rawPtsPerTsa !== null
+                        ? ptColor
+                        : '#f8fafc';
+
+                    return (
+                      <g
+                        key={pt.tp.gameId}
+                        onClick={() => onOpenGame(pt.tp.gameId)}
+                        className="cursor-pointer group"
                       >
-                        {pt.val}
-                        {activeMetricMeta.unit === '%' ? '%' : ''}
-                      </text>
-                      <text
-                        x={pt.x}
-                        y={chartGeom.h - 10}
-                        textAnchor="middle"
-                        fill="#94a3b8"
-                        fontSize="9.5"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {pt.tp.date.slice(5)}
-                      </text>
-                    </g>
-                  ))}
+                        <title>{`${pt.tp.date} vs. ${pt.tp.oppTeamName}: ${formattedVal}${
+                          activeMetricMeta.unit === '%' ? '' : ` ${activeMetricMeta.unit}`
+                        }`}</title>
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r="5"
+                          fill="#0f172a"
+                          stroke={ptColor}
+                          strokeWidth="2.5"
+                        />
+                        <text
+                          x={pt.x}
+                          y={pt.y - 10}
+                          textAnchor="middle"
+                          fill={textFill}
+                          fontSize="10"
+                          fontFamily="JetBrains Mono, monospace"
+                          fontWeight="600"
+                        >
+                          {formattedVal}
+                        </text>
+                        <text
+                          x={pt.x}
+                          y={chartGeom.h - 10}
+                          textAnchor="middle"
+                          fill="#94a3b8"
+                          fontSize="9.5"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {pt.tp.date.slice(5)}
+                        </text>
+                      </g>
+                    );
+                  })}
                 </svg>
               </div>
               <p className="text-[11px] text-slate-500">
@@ -792,14 +915,14 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                       onClick={() =>
                         openClipsForEvents(
                           `${player ? `#${player.jerseyNumber || '–'} ${player.name}` : 'Spieler'} – Würfe`,
-                          `${filteredShotEvents.length} gefilterte Würfe`,
+                          (n) => (n === 1 ? '1 gefilterter Wurf-Clip' : `${n} gefilterte Würfe`),
                           filteredShotEvents
                         )
                       }
                       className="px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
                     >
                       <Play className="w-3 h-3 fill-current" />
-                      <span>Clips ({filteredShotEvents.length})</span>
+                      <span>Clips ({filteredShotClipCount})</span>
                     </button>
                   )}
                 </div>
@@ -856,7 +979,24 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                 </h2>
                 <span className="text-xs font-mono tabular-nums text-slate-400">
                   eFG%: {summary.fga > 0 ? `${summary.efgPct}%` : '–'} · TS%:{' '}
-                  {summary.fga + summary.fta > 0 ? `${summary.tsPct}%` : '–'}
+                  {summary.fga + summary.fta > 0 ? `${summary.tsPct}%` : '–'} · TSA:{' '}
+                  {formatTsa(summary.tsaTotal)} · PKT/TSA:{' '}
+                  <span
+                    className="font-semibold"
+                    style={
+                      summary.ptsPerTsa !== null
+                        ? {
+                            color: getPtsPerTsaColor(
+                              summary.ptsPerTsa,
+                              tsaThresholds,
+                              tsaColors
+                            ),
+                          }
+                        : undefined
+                    }
+                  >
+                    {formatPtsPerTsa(summary.ptsPerTsa)}
+                  </span>
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -867,6 +1007,10 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                       <th className="py-2.5 px-3 text-right font-mono">Treffer / Versuche</th>
                       <th className="py-2.5 px-3 text-right font-mono">Quote</th>
                       <th className="py-2.5 px-3 text-right font-mono">Punkte</th>
+                      <th className="py-2.5 px-3 text-right font-mono">TSA</th>
+                      <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                        PKT/TSA
+                      </th>
                       <th className="py-2.5 px-3 text-right">Clips</th>
                     </tr>
                   </thead>
@@ -877,6 +1021,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         made: summary.fg2m,
                         att: summary.fg2a,
                         pts: summary.fg2m * 2,
+                        isFt: false,
                         types: ['shot_made_2', 'shot_miss_2'] as EventType[],
                       },
                       {
@@ -884,6 +1029,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         made: summary.fg3m,
                         att: summary.fg3a,
                         pts: summary.fg3m * 3,
+                        isFt: false,
                         types: ['shot_made_3', 'shot_miss_3'] as EventType[],
                       },
                       {
@@ -891,6 +1037,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         made: summary.fgm,
                         att: summary.fga,
                         pts: summary.fg2m * 2 + summary.fg3m * 3,
+                        isFt: false,
                         types: [
                           'shot_made_2',
                           'shot_miss_2',
@@ -903,10 +1050,17 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         made: summary.ftm,
                         att: summary.fta,
                         pts: summary.ftm,
+                        isFt: true,
                         types: ['ft_made', 'ft_miss'] as EventType[],
                       },
                     ].map((row) => {
                       const pct = row.att > 0 ? Math.round((row.made / row.att) * 100) : 0;
+                      const rowTsa = row.isFt
+                        ? computeTSA(0, row.att)
+                        : computeTSA(row.att, 0);
+                      const rowPtsPerTsa = row.isFt
+                        ? computePtsPerTsa(row.pts, 0, row.att)
+                        : computePtsPerTsa(row.pts, row.att, 0);
                       const matchingClips = playerEvents.filter((ev) =>
                         row.types.includes(ev.eventType)
                       );
@@ -933,6 +1087,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
                             {row.pts}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                            {formatTsa(rowTsa)}
+                          </td>
+                          <td
+                            className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
+                            style={
+                              rowPtsPerTsa !== null
+                                ? {
+                                    color: getPtsPerTsaColor(
+                                      rowPtsPerTsa,
+                                      tsaThresholds,
+                                      tsaColors
+                                    ),
+                                  }
+                                : undefined
+                            }
+                          >
+                            {formatPtsPerTsa(rowPtsPerTsa)}
                           </td>
                           <td className="py-2.5 px-3 text-right">
                             <button
@@ -976,6 +1149,10 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                       <th className="py-2.5 px-2.5 text-right font-mono">FG</th>
                       <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
                       <th className="py-2.5 px-2.5 text-right font-mono">3P</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">TSA</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap">
+                        PKT/TSA
+                      </th>
                       <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
                       <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
                       <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
@@ -999,6 +1176,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         </td>
                         <td className="py-2.5 px-2.5 text-right text-slate-300">
                           {qs.fg3m}-{qs.fg3a}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {formatTsa(qs.tsa)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                          style={
+                            qs.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    qs.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(qs.ptsPerTsa)}
                         </td>
                         <td className="py-2.5 px-2.5 text-right text-slate-200">
                           {qs.reb}
@@ -1027,6 +1223,8 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
               title={`Spielzüge von ${player?.name || 'Spieler'}`}
               subtitle="Klicke auf einen Spielzug, um den Spieler Shot Chart zu filtern, oder auf „Clips“, um die Szenen direkt abzuspielen."
               selectedPlayFilter={selectedPlayFilter}
+              tsaThresholds={tsaThresholds}
+              tsaColors={tsaColors}
               onSelectPlay={handleSelectPlay}
               onOpenPlayClips={handleOpenPlayClips}
             />
@@ -1059,6 +1257,10 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                           <th className="py-2.5 px-3 text-right font-mono">2PT</th>
                           <th className="py-2.5 px-3 text-right font-mono">3PT</th>
                           <th className="py-2.5 px-3 text-right font-mono">PTS</th>
+                          <th className="py-2.5 px-3 text-right font-mono">TSA</th>
+                          <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                            PKT/TSA
+                          </th>
                           <th className="py-2.5 px-3 text-right">Clips</th>
                         </tr>
                       </thead>
@@ -1108,6 +1310,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
                                 {row.pts}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {formatTsa(row.tsa)}
+                              </td>
+                              <td
+                                className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
+                                style={
+                                  row.ptsPerTsa !== null
+                                    ? {
+                                        color: getPtsPerTsaColor(
+                                          row.ptsPerTsa,
+                                          tsaThresholds,
+                                          tsaColors
+                                        ),
+                                      }
+                                    : undefined
+                                }
+                              >
+                                {formatPtsPerTsa(row.ptsPerTsa)}
                               </td>
                               <td className="py-2.5 px-3 text-right">
                                 <button
@@ -1237,6 +1458,18 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
                     <th className="py-2.5 px-2.5 text-right font-mono">FT</th>
                     <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
+                    <th
+                      className="py-2.5 px-2.5 text-right font-mono"
+                      title="True Shooting Attempts (FGA + 0,44 × FTA)"
+                    >
+                      TSA
+                    </th>
+                    <th
+                      className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
+                      title="Punkte pro True Shooting Attempt (PTS / TSA)"
+                    >
+                      PKT/TSA
+                    </th>
                     <th className="py-2.5 px-2.5 text-right font-mono">OR</th>
                     <th className="py-2.5 px-2.5 text-right font-mono">DR</th>
                     <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
@@ -1341,6 +1574,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
                           {formatPct(r.ftm, r.fta)}
                         </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {formatTsa(r.tsa)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                          style={
+                            r.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    r.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(r.ptsPerTsa)}
+                        </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
                           {r.oreb}
                         </td>
@@ -1436,9 +1688,14 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              disabled={log.eventCount === 0 || !log.game.youtubeVideoId}
                               onClick={() => openGamePlayerClips(log.game)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
-                              title="Clips dieses Spiels ansehen"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap disabled:opacity-40"
+                              title={
+                                log.eventCount === 0 || !log.game.youtubeVideoId
+                                  ? 'Keine Video-Clips für dieses Spiel vorhanden'
+                                  : 'Clips dieses Spiels ansehen'
+                              }
                             >
                               <Play className="w-3 h-3 fill-current" />
                               <span>Clips</span>
@@ -1488,6 +1745,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     </td>
                     <td className="py-2.5 px-2.5 text-right text-slate-400">
                       {formatPct(summary.ftm, summary.fta)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {summary.tsaPg.toFixed(1)}
+                    </td>
+                    <td
+                      className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                      style={
+                        summary.ptsPerTsa !== null
+                          ? {
+                              color: getPtsPerTsaColor(
+                                summary.ptsPerTsa,
+                                tsaThresholds,
+                                tsaColors
+                              ),
+                            }
+                          : undefined
+                      }
+                    >
+                      {formatPtsPerTsa(summary.ptsPerTsa)}
                     </td>
                     <td className="py-2.5 px-2.5 text-right text-slate-400">
                       {summary.orebPg.toFixed(1)}
@@ -1552,6 +1828,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     </td>
                     <td className="py-2.5 px-2.5 text-right text-slate-400">
                       {formatPct(summary.ftm, summary.fta)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {formatTsa(summary.tsaTotal)}
+                    </td>
+                    <td
+                      className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                      style={
+                        summary.ptsPerTsa !== null
+                          ? {
+                              color: getPtsPerTsaColor(
+                                summary.ptsPerTsa,
+                                tsaThresholds,
+                                tsaColors
+                              ),
+                            }
+                          : undefined
+                      }
+                    >
+                      {formatPtsPerTsa(summary.ptsPerTsa)}
                     </td>
                     <td className="py-2.5 px-2.5 text-right text-slate-400">
                       {summary.orebTotal}

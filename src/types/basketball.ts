@@ -71,8 +71,35 @@ export interface Game {
   awayTrackingMode: TrackingMode;
   awayPlayerIds: string[];
   notes: string;
+  manualBoxScore?: boolean;
+  manualHomeBoxScore?: ManualBoxScoreEntry[];
+  manualAwayBoxScore?: ManualBoxScoreEntry[];
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface ManualBoxScoreEntry {
+  rowKey: string;
+  playerId: string | null;
+  displayName: string;
+  jerseyNumber: string;
+  position: string;
+  isTeamRow: boolean;
+  fg2m: number;
+  fg2a: number;
+  fg3m: number;
+  fg3a: number;
+  ftm: number;
+  fta: number;
+  oreb: number;
+  dreb: number;
+  ast: number;
+  stl: number;
+  blk: number;
+  tov: number;
+  pf: number;
+  fd: number;
+  customCounts: Record<string, number>;
 }
 
 export type Quarter = 'Q1' | 'Q2' | 'Q3' | 'Q4' | 'OT1' | 'OT2';
@@ -151,6 +178,8 @@ export interface BoxScoreRow {
   pf: number;
   fd: number;
   pir: number; // Performance Index Rating / EFF
+  tsa: number; // True Shooting Attempts = FGA + 0.44 * FTA
+  ptsPerTsa: number | null; // PKT/TSA = PTS / TSA
   customCounts: Record<string, number>;
 }
 
@@ -174,5 +203,7 @@ export interface UserSettings {
   autoKeepShotClassifications: boolean;
   defaultHomeTrackingMode: TrackingMode;
   defaultAwayTrackingMode: TrackingMode;
+  ptsPerTsaThresholds: [number, number, number];
+  ptsPerTsaColors: [string, string, string, string];
 }
 

@@ -31,6 +31,7 @@ import {
   DEFAULT_TURNOVER_REASONS,
   LIMITS,
 } from '../lib/validation';
+import { TsaThresholdEditor } from './TsaThresholdControls';
 
 interface SettingsPageProps {
   settings: UserSettings;
@@ -119,6 +120,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   );
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [prefsSavedNotice, setPrefsSavedNotice] = useState(false);
+  const [tsaSavedNotice, setTsaSavedNotice] = useState(false);
 
   useEffect(() => {
     setPreRollSec(settings.defaultPreRollSec);
@@ -366,7 +368,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             Einstellungen
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Konfiguriere Wurf-Klassifizierungen, Spielzug-Tags, eigene Statistiken und Video-Voreinstellungen zentral.
+            Konfiguriere Wurf-Klassifizierungen, Spielzug-Tags, PKT/TSA-Schwellwerte, eigene Statistiken und Video-Voreinstellungen zentral.
           </p>
         </div>
 
@@ -429,7 +431,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>Video &amp; Workflow</span>
+            <span>Video, Effizienz &amp; Workflow</span>
           </button>
         </div>
       </div>
@@ -1121,10 +1123,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* TAB 4: VIDEO, WORKFLOW & EXPORT */}
       {activeTab === 'preferences' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          <form
-            onSubmit={handleSavePreferences}
-            className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-5"
-          >
+          <div className="lg:col-span-8 space-y-5">
+            <form
+              onSubmit={handleSavePreferences}
+              className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-5"
+            >
             <div className="space-y-4">
               <h2 className="text-sm font-semibold font-display text-slate-100">
                 Video-Steuerung &amp; Zeitleiste
@@ -1287,7 +1290,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <span>{savingPrefs ? 'Speichere...' : 'Einstellungen speichern'}</span>
               </button>
             </div>
-          </form>
+            </form>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold font-display text-slate-100">
+                    PKT/TSA Effizienz-Stufen &amp; Farbschwellen
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Lege fest, ab welchen Werten für Punkte pro TSA (PTS / (FGA + 0,44 × FTA)) welche der 4 Farben in Boxscores, Saison-Statistik und Spielerseite verwendet wird.
+                  </p>
+                </div>
+                {tsaSavedNotice && (
+                  <span className="text-xs text-emerald-400">
+                    Schwellwerte gespeichert.
+                  </span>
+                )}
+              </div>
+
+              <TsaThresholdEditor
+                thresholds={settings.ptsPerTsaThresholds}
+                colors={settings.ptsPerTsaColors}
+                onSave={async (ptsPerTsaThresholds, ptsPerTsaColors) => {
+                  await onSaveSettings({ ptsPerTsaThresholds, ptsPerTsaColors });
+                  setTsaSavedNotice(true);
+                  window.setTimeout(() => setTsaSavedNotice(false), 2500);
+                }}
+              />
+            </div>
+          </div>
 
           <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
             <div className="space-y-1">

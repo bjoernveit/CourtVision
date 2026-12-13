@@ -1,6 +1,15 @@
 import React from 'react';
 import type { BoxScoreRow, CustomStat, EventType } from '../types/basketball';
-import { formatPct } from '../lib/stats';
+import {
+  formatPct,
+  formatPtsPerTsa,
+  formatTsa,
+  getPtsPerTsaColor,
+} from '../lib/stats';
+import {
+  DEFAULT_PTS_PER_TSA_COLORS,
+  DEFAULT_PTS_PER_TSA_THRESHOLDS,
+} from '../lib/validation';
 
 interface BoxScoreTableProps {
   teamName: string;
@@ -9,6 +18,9 @@ interface BoxScoreTableProps {
   rows: BoxScoreRow[];
   totals: BoxScoreRow;
   customStats: CustomStat[];
+  tsaThresholds?: [number, number, number];
+  tsaColors?: [string, string, string, string];
+  manualMode?: boolean;
   onFilterByPlayer?: (playerId: string | null, eventTypes?: EventType[]) => void;
 }
 
@@ -19,6 +31,9 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
   rows,
   totals,
   customStats,
+  tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
+  tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
+  manualMode = false,
   onFilterByPlayer,
 }) => {
   const visibleCustomStats = customStats.filter((c) => c.includeInBoxScore);
@@ -99,6 +114,19 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
         </td>
         <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
           {formatPct(row.ftm, row.fta)}
+        </td>
+        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300">
+          {formatTsa(row.tsa)}
+        </td>
+        <td
+          className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-semibold text-slate-500"
+          style={
+            row.ptsPerTsa !== null
+              ? { color: getPtsPerTsaColor(row.ptsPerTsa, tsaThresholds, tsaColors) }
+              : undefined
+          }
+        >
+          {formatPtsPerTsa(row.ptsPerTsa)}
         </td>
         <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
           {row.oreb}
@@ -183,7 +211,12 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
           />
           <h3 className="text-sm font-semibold font-display text-slate-100">{teamName}</h3>
           <span className="text-xs text-slate-400">
-            · {trackingMode === 'team_only' ? 'Nur Team-Statistik' : 'Einzelspieler-Statistik'}
+            ·{' '}
+            {manualMode
+              ? 'Direkt erfasst'
+              : trackingMode === 'team_only'
+              ? 'Nur Team-Statistik'
+              : 'Einzelspieler-Statistik'}
           </span>
         </div>
         <span className="font-mono tabular-nums text-sm font-bold text-slate-100">
@@ -203,6 +236,18 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
               <th className="py-2 px-2.5 text-right font-mono">3P%</th>
               <th className="py-2 px-2.5 text-right font-mono">FT</th>
               <th className="py-2 px-2.5 text-right font-mono">FT%</th>
+              <th
+                className="py-2 px-2.5 text-right font-mono"
+                title="True Shooting Attempts (FGA + 0,44 × FTA)"
+              >
+                TSA
+              </th>
+              <th
+                className="py-2 px-2.5 text-right font-mono whitespace-nowrap"
+                title="Punkte pro True Shooting Attempt (PTS / TSA)"
+              >
+                PKT/TSA
+              </th>
               <th className="py-2 px-2.5 text-right font-mono">OR</th>
               <th className="py-2 px-2.5 text-right font-mono">DR</th>
               <th className="py-2 px-2.5 text-right font-mono">REB</th>
@@ -228,7 +273,7 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
             {rows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={18 + visibleCustomStats.length}
+                  colSpan={20 + visibleCustomStats.length}
                   className="py-6 text-center text-xs text-slate-500"
                 >
                   Noch keine Statistiken erfasst.

@@ -1,4 +1,9 @@
-import type { EventType, Quarter, UserSettings } from '../types/basketball';
+import type {
+  EventType,
+  ManualBoxScoreEntry,
+  Quarter,
+  UserSettings,
+} from '../types/basketball';
 
 /**
  * Limits matching firebase-blueprint.json verbatim so client validation
@@ -55,6 +60,15 @@ export const DEFAULT_TURNOVER_REASONS: string[] = [
   'Fangfehler / Missverständnis',
 ];
 
+export const DEFAULT_PTS_PER_TSA_THRESHOLDS: [number, number, number] = [0.6, 0.8, 1.0];
+
+export const DEFAULT_PTS_PER_TSA_COLORS: [string, string, string, string] = [
+  '#fb7185', // < 0.6 (Rot)
+  '#fb923c', // 0.6 - <0.8 (Orange)
+  '#facc15', // 0.8 - <1.0 (Gelb)
+  '#34d399', // >= 1.0 (Grün)
+];
+
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   playTags: DEFAULT_PLAY_TAGS,
   turnoverReasons: DEFAULT_TURNOVER_REASONS,
@@ -64,6 +78,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   autoKeepShotClassifications: false,
   defaultHomeTrackingMode: 'players',
   defaultAwayTrackingMode: 'team_only',
+  ptsPerTsaThresholds: [...DEFAULT_PTS_PER_TSA_THRESHOLDS],
+  ptsPerTsaColors: [...DEFAULT_PTS_PER_TSA_COLORS],
 };
 
 export const DEFAULT_SHOT_CLASSIFICATIONS: Array<{
@@ -93,6 +109,110 @@ export function sanitizeString(val: string, maxLen: number): string {
 export function sanitizeHexColor(val: string, fallback = '#f97316'): string {
   const trimmed = val.trim();
   return LIMITS.HEX_COLOR_PATTERN.test(trimmed) ? trimmed : fallback;
+}
+
+export function sanitizePtsPerTsaThresholds(
+  raw: unknown
+): [number, number, number] {
+  if (!Array.isArray(raw) || raw.length !== 3) {
+    return [...DEFAULT_PTS_PER_TSA_THRESHOLDS];
+  }
+  const nums = raw.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n) || n < 0 || n > 5)) {
+    return [...DEFAULT_PTS_PER_TSA_THRESHOLDS];
+  }
+  const rounded = nums.map((n) => Number(n.toFixed(2))) as [number, number, number];
+  if (!(rounded[0] < rounded[1] && rounded[1] < rounded[2])) {
+    return [...DEFAULT_PTS_PER_TSA_THRESHOLDS];
+  }
+  return rounded;
+}
+
+export function sanitizePtsPerTsaColors(
+  raw: unknown
+): [string, string, string, string] {
+  if (!Array.isArray(raw) || raw.length !== 4) {
+    return [...DEFAULT_PTS_PER_TSA_COLORS];
+  }
+  return [
+    sanitizeHexColor(String(raw[0] ?? ''), DEFAULT_PTS_PER_TSA_COLORS[0]),
+    sanitizeHexColor(String(raw[1] ?? ''), DEFAULT_PTS_PER_TSA_COLORS[1]),
+    sanitizeHexColor(String(raw[2] ?? ''), DEFAULT_PTS_PER_TSA_COLORS[2]),
+    sanitizeHexColor(String(raw[3] ?? ''), DEFAULT_PTS_PER_TSA_COLORS[3]),
+  ];
+}
+
+export const MANUAL_BOX_ROWS_MAX = 30;
+
+function clampNonNegInt(val: unknown, max = 200): number {
+  const n = Math.round(Number(val) || 0);
+  return Math.max(0, Math.min(max, n));
+}
+
+export function sanitizeManualBoxScoreEntries(
+  raw: unknown
+): ManualBoxScoreEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ManualBoxScoreEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rowKey = sanitizeString(String(obj.rowKey ?? ''), 128);
+    if (!rowKey) continue;
+    const fg2m = clampNonNegInt(obj.fg2m, 200);
+    const fg2a = Math.max(fg2m, clampNonNegInt(obj.fg2a, 300));
+    const fg3m = clampNonNegInt(obj.fg3m, 200);
+    const fg3a = Math.max(fg3m, clampNonNegInt(obj.fg3a, 300));
+    const ftm = clampNonNegInt(obj.ftm, 200);
+    const fta = Math.max(ftm, clampNonNegInt(obj.fta, 300));
+
+    const customCounts: Record<string, number> = {};
+    if (obj.customCounts && typeof obj.customCounts === 'object') {
+      let count = 0;
+      for (const [k, v] of Object.entries(obj.customCounts as Record<string, unknown>)) {
+        if (count >= 50) break;
+        const cleanKey = sanitizeString(k, 128);
+        if (!cleanKey) continue;
+        const num = clampNonNegInt(v, 200);
+        if (num > 0) {
+          customCounts[cleanKey] = num;
+          count += 1;
+        }
+      }
+    }
+
+    const playerIdRaw = obj.playerId;
+    const playerId =
+      playerIdRaw === null || playerIdRaw === undefined || playerIdRaw === ''
+        ? null
+        : sanitizeString(String(playerIdRaw), 128) || null;
+
+    out.push({
+      rowKey,
+      playerId,
+      displayName: sanitizeString(String(obj.displayName ?? ''), LIMITS.TEAM_NAME_MAX) || 'Spieler',
+      jerseyNumber: sanitizeString(String(obj.jerseyNumber ?? ''), LIMITS.JERSEY_MAX),
+      position: sanitizeString(String(obj.position ?? ''), 10),
+      isTeamRow: Boolean(obj.isTeamRow),
+      fg2m,
+      fg2a,
+      fg3m,
+      fg3a,
+      ftm,
+      fta,
+      oreb: clampNonNegInt(obj.oreb, 200),
+      dreb: clampNonNegInt(obj.dreb, 200),
+      ast: clampNonNegInt(obj.ast, 200),
+      stl: clampNonNegInt(obj.stl, 200),
+      blk: clampNonNegInt(obj.blk, 200),
+      tov: clampNonNegInt(obj.tov, 200),
+      pf: clampNonNegInt(obj.pf, 200),
+      fd: clampNonNegInt(obj.fd, 200),
+      customCounts,
+    });
+    if (out.length >= MANUAL_BOX_ROWS_MAX) break;
+  }
+  return out;
 }
 
 export function generateSafeId(prefix = 'id'): string {

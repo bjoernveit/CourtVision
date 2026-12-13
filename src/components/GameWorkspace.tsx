@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Settings2 } from 'lucide-react';
+import { ArrowLeft, Edit3, Film, Settings2 } from 'lucide-react';
 import type {
   CustomStat,
   CustomStatCategory,
@@ -7,6 +7,7 @@ import type {
   EventType,
   Game,
   GameEvent,
+  ManualBoxScoreEntry,
   Player,
   PlayOutcome,
   Quarter,
@@ -29,6 +30,7 @@ import { QuickTagger, type FollowUpPrompt } from './QuickTagger';
 import { ShotChart } from './ShotChart';
 import { EventTimelineList } from './EventTimelineList';
 import { BoxScoreTable } from './BoxScoreTable';
+import { ManualBoxScoreEditor } from './ManualBoxScoreEditor';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
 
 interface GameWorkspaceProps {
@@ -99,6 +101,11 @@ interface GameWorkspaceProps {
   onSeedDefaultShotClassifications: () => Promise<void>;
   onAddPlayTag?: (tag: string) => Promise<void>;
   onAddTurnoverReason?: (reason: string) => Promise<void>;
+  onUpdateManualBoxScore?: (updates: {
+    manualBoxScore?: boolean;
+    manualHomeBoxScore?: ManualBoxScoreEntry[];
+    manualAwayBoxScore?: ManualBoxScoreEntry[];
+  }) => Promise<void>;
 }
 
 const DEFAULT_FILTER: EventFilterState = {
@@ -131,6 +138,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   onSeedDefaultShotClassifications,
   onAddPlayTag,
   onAddTurnoverReason,
+  onUpdateManualBoxScore,
 }) => {
   const playerRef = useRef<YouTubePlayerHandle | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -150,6 +158,14 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   const [followUp, setFollowUp] = useState<FollowUpPrompt | null>(null);
   const [filter, setFilter] = useState<EventFilterState>(DEFAULT_FILTER);
   const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline'>('both');
+  const [editingManualBoxScore, setEditingManualBoxScore] = useState<boolean>(() =>
+    Boolean(
+      game.manualBoxScore &&
+        !(game.manualHomeBoxScore && game.manualHomeBoxScore.length > 0) &&
+        !(game.manualAwayBoxScore && game.manualAwayBoxScore.length > 0)
+    )
+  );
+  const [togglingManualMode, setTogglingManualMode] = useState(false);
 
   const preRollSecRef = useRef(preRollSec);
   preRollSecRef.current = preRollSec;
@@ -175,6 +191,16 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   useEffect(() => {
     setPreRollSec(settings.defaultPreRollSec);
   }, [settings.defaultPreRollSec]);
+
+  useEffect(() => {
+    setEditingManualBoxScore(
+      Boolean(
+        game.manualBoxScore &&
+          !(game.manualHomeBoxScore && game.manualHomeBoxScore.length > 0) &&
+          !(game.manualAwayBoxScore && game.manualAwayBoxScore.length > 0)
+      )
+    );
+  }, [game.id]);
 
   useEffect(() => {
     if (!initialFocus || initialFocus.gameId !== game.id) return;
@@ -245,10 +271,51 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
 
   const quarterScores = useMemo(() => computeQuarterScores(events), [events]);
 
+  const hasQuarterScoringEvents = useMemo(
+    () =>
+      Object.values(quarterScores).some((q) => q.home > 0 || q.away > 0),
+    [quarterScores]
+  );
+
   const filteredEvents = useMemo(
     () => filterEvents(events, filter, playersById),
     [events, filter, playersById]
   );
+
+  const handleToggleManualBoxScore = async (enable: boolean) => {
+    if (!onUpdateManualBoxScore || togglingManualMode) return;
+    if (Boolean(game.manualBoxScore) === enable) {
+      if (enable) setEditingManualBoxScore(true);
+      return;
+    }
+    setTogglingManualMode(true);
+    try {
+      await onUpdateManualBoxScore({ manualBoxScore: enable });
+      if (enable) {
+        const hasSavedRows =
+          (game.manualHomeBoxScore && game.manualHomeBoxScore.length > 0) ||
+          (game.manualAwayBoxScore && game.manualAwayBoxScore.length > 0);
+        setEditingManualBoxScore(!hasSavedRows);
+      } else {
+        setEditingManualBoxScore(false);
+      }
+    } finally {
+      setTogglingManualMode(false);
+    }
+  };
+
+  const handleSaveManualBoxScore = async (
+    homeEntries: ManualBoxScoreEntry[],
+    awayEntries: ManualBoxScoreEntry[]
+  ) => {
+    if (!onUpdateManualBoxScore) return;
+    await onUpdateManualBoxScore({
+      manualBoxScore: true,
+      manualHomeBoxScore: homeEntries,
+      manualAwayBoxScore: awayEntries,
+    });
+    setEditingManualBoxScore(false);
+  };
 
   const handleTimeUpdate = useCallback((t: number, d: number) => {
     setCurrentTime(t);
@@ -532,7 +599,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
               <div key={q} className="text-center px-1.5">
                 <div className="text-slate-500">{q}</div>
                 <div className="text-slate-200">
-                  {quarterScores[q].home}:{quarterScores[q].away}
+                  {game.manualBoxScore && !hasQuarterScoringEvents
+                    ? '–:–'
+                    : `${quarterScores[q].home}:${quarterScores[q].away}`}
                 </div>
               </div>
             ))}
@@ -552,37 +621,61 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
       {/* Upper Workbench: Left (Video + Scrubber) | Right (Input Panel QuickTagger) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-7 space-y-3">
-          <YouTubePlayer
-            ref={playerRef}
-            videoId={game.youtubeVideoId}
-            youtubeUrl={game.youtubeUrl}
-            initialStartSec={
-              initialFocus &&
-              initialFocus.gameId === game.id &&
-              initialFocus.timestampSec !== undefined
-                ? Math.max(0, initialFocus.timestampSec - settings.defaultPreRollSec)
-                : undefined
-            }
-            autoPlayOnReady={Boolean(
-              initialFocus &&
-                initialFocus.gameId === game.id &&
-                initialFocus.timestampSec !== undefined
-            )}
-            onTimeUpdate={handleTimeUpdate}
-          />
+          {game.youtubeVideoId ? (
+            <>
+              <YouTubePlayer
+                ref={playerRef}
+                videoId={game.youtubeVideoId}
+                youtubeUrl={game.youtubeUrl}
+                initialStartSec={
+                  initialFocus &&
+                  initialFocus.gameId === game.id &&
+                  initialFocus.timestampSec !== undefined
+                    ? Math.max(0, initialFocus.timestampSec - settings.defaultPreRollSec)
+                    : undefined
+                }
+                autoPlayOnReady={Boolean(
+                  initialFocus &&
+                    initialFocus.gameId === game.id &&
+                    initialFocus.timestampSec !== undefined
+                )}
+                onTimeUpdate={handleTimeUpdate}
+              />
 
-          <InteractiveTimeline
-            events={events}
-            filteredEvents={filteredEvents}
-            playersById={playersById}
-            currentTime={currentTime}
-            duration={duration}
-            activeEventId={activeEventId}
-            preRollSec={preRollSec}
-            onPreRollChange={setPreRollSec}
-            onSeek={handleSeek}
-            onSelectEvent={handleSelectEvent}
-          />
+              <InteractiveTimeline
+                events={events}
+                filteredEvents={filteredEvents}
+                playersById={playersById}
+                currentTime={currentTime}
+                duration={duration}
+                activeEventId={activeEventId}
+                preRollSec={preRollSec}
+                onPreRollChange={setPreRollSec}
+                onSeek={handleSeek}
+                onSelectEvent={handleSelectEvent}
+              />
+            </>
+          ) : (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center space-y-3">
+              <Film className="w-9 h-9 text-orange-400/70 mx-auto" />
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold font-display text-slate-100">
+                  Kein YouTube-Video hinterlegt
+                </h3>
+                <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                  Du kannst den Box Score dieses Spiels unten direkt pflegen oder jederzeit ein Video im Spiel-Setup ergänzen.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onEditGame}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>Video im Spiel-Setup hinterlegen</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-5">
@@ -793,32 +886,106 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
 
       {/* Live Box Score Section */}
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold font-display text-slate-100">
-            Box Score (Klick auf Spieler oder Wert springt zu den Clips)
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-base font-semibold font-display text-slate-100">
+              {game.manualBoxScore
+                ? 'Box Score (Direkt gepflegt)'
+                : 'Box Score (Klick auf Spieler oder Wert springt zu den Clips)'}
+            </h2>
+            {game.manualBoxScore && (
+              <span className="px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/35 text-[11px] font-medium text-orange-300">
+                Manueller Modus
+              </span>
+            )}
+          </div>
+
+          {onUpdateManualBoxScore && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  disabled={togglingManualMode}
+                  onClick={() => handleToggleManualBoxScore(false)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    !game.manualBoxScore
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Aus Zeitleiste
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingManualMode}
+                  onClick={() => handleToggleManualBoxScore(true)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    game.manualBoxScore
+                      ? 'bg-orange-500 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Direkter Box Score
+                </button>
+              </div>
+
+              {game.manualBoxScore && !editingManualBoxScore && (
+                <button
+                  type="button"
+                  onClick={() => setEditingManualBoxScore(true)}
+                  className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Box Score bearbeiten</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="space-y-4">
-          <BoxScoreTable
-            teamName={game.homeTeamName}
-            teamColor={game.homeTeamColor}
-            trackingMode={game.homeTrackingMode}
-            rows={homeBox.rows}
-            totals={homeBox.totals}
+        {game.manualBoxScore && editingManualBoxScore ? (
+          <ManualBoxScoreEditor
+            game={game}
+            events={events}
+            playersById={playersById}
             customStats={customStats}
-            onFilterByPlayer={handleBoxScoreFilter}
+            tsaThresholds={settings.ptsPerTsaThresholds}
+            tsaColors={settings.ptsPerTsaColors}
+            onSave={handleSaveManualBoxScore}
+            onCancel={() => setEditingManualBoxScore(false)}
           />
-          <BoxScoreTable
-            teamName={game.awayTeamName}
-            teamColor={game.awayTeamColor}
-            trackingMode={game.awayTrackingMode}
-            rows={awayBox.rows}
-            totals={awayBox.totals}
-            customStats={customStats}
-            onFilterByPlayer={handleBoxScoreFilter}
-          />
-        </div>
+        ) : (
+          <div className="space-y-4">
+            <BoxScoreTable
+              teamName={game.homeTeamName}
+              teamColor={game.homeTeamColor}
+              trackingMode={game.homeTrackingMode}
+              rows={homeBox.rows}
+              totals={homeBox.totals}
+              customStats={customStats}
+              tsaThresholds={settings.ptsPerTsaThresholds}
+              tsaColors={settings.ptsPerTsaColors}
+              manualMode={Boolean(game.manualBoxScore)}
+              onFilterByPlayer={
+                events.length > 0 ? handleBoxScoreFilter : undefined
+              }
+            />
+            <BoxScoreTable
+              teamName={game.awayTeamName}
+              teamColor={game.awayTeamColor}
+              trackingMode={game.awayTrackingMode}
+              rows={awayBox.rows}
+              totals={awayBox.totals}
+              customStats={customStats}
+              tsaThresholds={settings.ptsPerTsaThresholds}
+              tsaColors={settings.ptsPerTsaColors}
+              manualMode={Boolean(game.manualBoxScore)}
+              onFilterByPlayer={
+                events.length > 0 ? handleBoxScoreFilter : undefined
+              }
+            />
+          </div>
+        )}
       </div>
 
       {/* Playbook Evaluation Section */}
@@ -828,6 +995,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
         homeTeamName={game.homeTeamName}
         awayTeamName={game.awayTeamName}
         selectedPlayFilter={filter.tag}
+        tsaThresholds={settings.ptsPerTsaThresholds}
+        tsaColors={settings.ptsPerTsaColors}
         onSelectPlay={handleSelectPlay}
       />
     </div>

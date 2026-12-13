@@ -15,6 +15,7 @@ import { YouTubePlayer, type YouTubePlayerHandle } from './YouTubePlayer';
 export interface SeasonClipItem {
   game: Game;
   event: GameEvent;
+  relatedEvents?: GameEvent[];
 }
 
 interface SeasonClipModalProps {
@@ -101,18 +102,22 @@ export const SeasonClipModal: React.FC<SeasonClipModalProps> = ({
 
   if (!isOpen || !activeClip) return null;
 
-  const activePlayerName = activeClip.event.playerId
-    ? playersById.get(activeClip.event.playerId)?.name || 'Spieler'
-    : activeClip.event.teamSide === 'home'
-    ? activeClip.game.homeTeamName
-    : activeClip.event.teamSide === 'away'
-    ? activeClip.game.awayTeamName
-    : 'Team';
+  const getActorLabel = (ev: GameEvent, game: Game) =>
+    ev.playerId
+      ? playersById.get(ev.playerId)?.name || 'Spieler'
+      : ev.teamSide === 'home'
+      ? game.homeTeamName
+      : ev.teamSide === 'away'
+      ? game.awayTeamName
+      : 'Team';
 
-  const activeEventLabel =
-    activeClip.event.eventType === 'custom_stat'
-      ? activeClip.event.customStatLabel || 'Custom'
-      : EVENT_TYPE_LABELS[activeClip.event.eventType]?.label || activeClip.event.eventType;
+  const getEventLabel = (ev: GameEvent) =>
+    ev.eventType === 'custom_stat'
+      ? ev.customStatLabel || 'Custom'
+      : EVENT_TYPE_LABELS[ev.eventType]?.label || ev.eventType;
+
+  const activePlayerName = getActorLabel(activeClip.event, activeClip.game);
+  const activeEventLabel = getEventLabel(activeClip.event);
 
   const handleSelectClip = (idx: number) => {
     if (idx === activeIndex) {
@@ -215,6 +220,15 @@ export const SeasonClipModal: React.FC<SeasonClipModalProps> = ({
                   <span className="text-slate-200">{activePlayerName}</span>
                   <span>·</span>
                   <span>{activeEventLabel}</span>
+                  {activeClip.relatedEvents &&
+                    activeClip.relatedEvents.map((rel) => (
+                      <React.Fragment key={rel.id}>
+                        <span>·</span>
+                        <span className="text-emerald-300">
+                          + {getEventLabel(rel)} ({getActorLabel(rel, activeClip.game)})
+                        </span>
+                      </React.Fragment>
+                    ))}
                   {activeClip.event.turnoverReason && (
                     <>
                       <span>·</span>
@@ -286,17 +300,17 @@ export const SeasonClipModal: React.FC<SeasonClipModalProps> = ({
             <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
               {clips.map((clip, idx) => {
                 const isActive = idx === activeIndex;
-                const pName = clip.event.playerId
-                  ? playersById.get(clip.event.playerId)?.name || 'Spieler'
-                  : clip.event.teamSide === 'home'
-                  ? clip.game.homeTeamName
-                  : clip.event.teamSide === 'away'
-                  ? clip.game.awayTeamName
-                  : 'Team';
-                const evLabel =
-                  clip.event.eventType === 'custom_stat'
-                    ? clip.event.customStatLabel || 'Custom'
-                    : EVENT_TYPE_LABELS[clip.event.eventType]?.label || clip.event.eventType;
+                const pName = getActorLabel(clip.event, clip.game);
+                const evLabel = getEventLabel(clip.event);
+                const relatedSummary = (clip.relatedEvents || [])
+                  .map((rel) => `+ ${getEventLabel(rel)} (${getActorLabel(rel, clip.game)})`)
+                  .join(' · ');
+                const combinedTags = Array.from(
+                  new Set([
+                    ...clip.event.tags,
+                    ...(clip.relatedEvents || []).flatMap((re) => re.tags),
+                  ])
+                );
 
                 return (
                   <button
@@ -310,19 +324,22 @@ export const SeasonClipModal: React.FC<SeasonClipModalProps> = ({
                     <div className="min-w-0 space-y-0.5">
                       <div className="text-xs font-medium text-slate-100 truncate">
                         {pName} · <span className="text-slate-300">{evLabel}</span>
+                        {relatedSummary && (
+                          <span className="text-emerald-300 font-normal"> · {relatedSummary}</span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-400 truncate">
                         {clip.game.title} ({clip.game.date})
                       </div>
                       {(clip.event.turnoverReason ||
-                        clip.event.tags.length > 0 ||
+                        combinedTags.length > 0 ||
                         (clip.event.shotClassifications?.length ?? 0) > 0) && (
                         <div className="text-[11px] text-sky-300 truncate">
                           {[
                             ...(clip.event.turnoverReason
                               ? [`Grund: ${clip.event.turnoverReason}`]
                               : []),
-                            ...clip.event.tags,
+                            ...combinedTags,
                             ...(clip.event.shotClassifications || []),
                           ].join(' · ')}
                         </div>

@@ -47,6 +47,12 @@
           "type": "string",
           "enum": ["players", "team_only"]
         },
+        "ptsPerTsaThresholds": {
+          "type": "array"
+        },
+        "ptsPerTsaColors": {
+          "type": "array"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -255,14 +261,12 @@
         },
         "youtubeUrl": {
           "type": "string",
-          "minLength": 1,
           "maxLength": 300
         },
         "youtubeVideoId": {
           "type": "string",
-          "minLength": 1,
           "maxLength": 32,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
         },
         "homeTeamId": {
           "type": "string",
@@ -307,6 +311,15 @@
         "notes": {
           "type": "string",
           "maxLength": 1000
+        },
+        "manualBoxScore": {
+          "type": "boolean"
+        },
+        "manualHomeBoxScore": {
+          "type": "array"
+        },
+        "manualAwayBoxScore": {
+          "type": "array"
         },
         "createdAt": {
           "type": "string",
