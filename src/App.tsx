@@ -62,9 +62,10 @@ import { GameModal } from './components/GameModal';
 import { GameWorkspace } from './components/GameWorkspace';
 import { RosterManager } from './components/RosterManager';
 import { SeasonAnalytics } from './components/SeasonAnalytics';
+import { PlayerProfilePage } from './components/PlayerProfilePage';
 import { SettingsPage } from './components/SettingsPage';
 
-type NavView = 'games' | 'analyze' | 'roster' | 'analytics' | 'settings';
+type NavView = 'games' | 'analyze' | 'roster' | 'analytics' | 'player' | 'settings';
 
 function AppShell() {
   const [authReady, setAuthReady] = useState(false);
@@ -72,6 +73,9 @@ function AppShell() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [view, setView] = useState<NavView>('games');
+  const [selectedProfilePlayerId, setSelectedProfilePlayerId] = useState<string>('');
+  const [playerTeamFilter, setPlayerTeamFilter] = useState<string>('all');
+  const [playerBackView, setPlayerBackView] = useState<NavView | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
 
   const [players, setPlayers] = useState<Player[]>([]);
@@ -166,9 +170,9 @@ function AppShell() {
     }
   }, [user?.uid, selectedGameId, eventsByGame, loadEventsForGame]);
 
-  // Load events for all games when opening Season Analytics
+  // Load events for all games when opening Season Analytics or Player Profile
   useEffect(() => {
-    if (view !== 'analytics' || !user?.uid || games.length === 0) return;
+    if ((view !== 'analytics' && view !== 'player') || !user?.uid || games.length === 0) return;
     const missing = games.filter((g) => !eventsByGame[g.id]).slice(0, 25);
     if (missing.length === 0) return;
 
@@ -237,6 +241,17 @@ function AppShell() {
       setGameJumpTarget(null);
     }
     setView('analyze');
+  };
+
+  const handleOpenPlayer = (
+    playerId: string,
+    teamId?: string,
+    fromView?: NavView
+  ) => {
+    setSelectedProfilePlayerId(playerId);
+    setPlayerTeamFilter(teamId || 'all');
+    setPlayerBackView(fromView || null);
+    setView('player');
   };
 
   const handleSaveGame = async (data: {
@@ -645,6 +660,20 @@ function AppShell() {
           </button>
           <button
             type="button"
+            onClick={() => {
+              setPlayerBackView(null);
+              setView('player');
+            }}
+            className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
+              view === 'player'
+                ? 'text-orange-400 border-b-2 border-orange-500'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Spieler
+          </button>
+          <button
+            type="button"
             onClick={() => setView('settings')}
             className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
               view === 'settings'
@@ -687,6 +716,7 @@ function AppShell() {
             { key: 'analyze', label: 'Video-Analyse', disabled: !activeGame },
             { key: 'roster', label: 'Teams & Kader' },
             { key: 'analytics', label: 'Statistiken' },
+            { key: 'player', label: 'Spieler' },
             { key: 'settings', label: 'Einstellungen' },
           ] as const
         ).map((item) => (
@@ -694,7 +724,10 @@ function AppShell() {
             key={item.key}
             type="button"
             disabled={'disabled' in item && item.disabled}
-            onClick={() => setView(item.key)}
+            onClick={() => {
+              if (item.key === 'player') setPlayerBackView(null);
+              setView(item.key);
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-40 ${
               view === item.key
                 ? 'bg-orange-500 text-white'
@@ -933,6 +966,7 @@ function AppShell() {
             onDeleteShotClassification={handleDeleteShotClassification}
             onSeedDefaultShotClassifications={handleSeedDefaultShotClassifications}
             onOpenSettings={() => setView('settings')}
+            onOpenPlayer={(playerId) => handleOpenPlayer(playerId, 'all', 'roster')}
           />
         )}
 
@@ -946,6 +980,41 @@ function AppShell() {
             customStats={customStats}
             shotClassifications={shotClassifications}
             defaultPreRollSec={settings.defaultPreRollSec}
+            onOpenGame={handleOpenGame}
+            onOpenPlayer={(playerId, teamId) =>
+              handleOpenPlayer(playerId, teamId, 'analytics')
+            }
+          />
+        )}
+
+        {view === 'player' && (
+          <PlayerProfilePage
+            players={players}
+            teams={teams}
+            games={games}
+            eventsByGame={eventsByGame}
+            loadingAllEvents={loadingAllEvents}
+            playersById={playersById}
+            customStats={customStats}
+            shotClassifications={shotClassifications}
+            defaultPreRollSec={settings.defaultPreRollSec}
+            selectedPlayerId={selectedProfilePlayerId}
+            onSelectPlayerId={setSelectedProfilePlayerId}
+            teamFilter={playerTeamFilter}
+            onTeamFilterChange={setPlayerTeamFilter}
+            onBack={
+              playerBackView
+                ? () => setView(playerBackView)
+                : undefined
+            }
+            backLabel={
+              playerBackView === 'analytics'
+                ? 'Zurück zur Saison-Statistik'
+                : playerBackView === 'roster'
+                ? 'Zurück zu Teams & Kader'
+                : undefined
+            }
+            onOpenRoster={() => setView('roster')}
             onOpenGame={handleOpenGame}
           />
         )}

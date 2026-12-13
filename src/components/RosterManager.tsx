@@ -52,6 +52,7 @@ interface RosterManagerProps {
   onDeleteShotClassification: (id: string) => Promise<void>;
   onSeedDefaultShotClassifications: () => Promise<void>;
   onOpenSettings?: () => void;
+  onOpenPlayer?: (playerId: string) => void;
 }
 
 const POSITIONS: PlayerPosition[] = ['PG', 'SG', 'SF', 'PF', 'C', 'G', 'F', ''];
@@ -71,6 +72,7 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
   onDeleteShotClassification,
   onSeedDefaultShotClassifications,
   onOpenSettings,
+  onOpenPlayer,
 }) => {
   const [subTab, setSubTab] = useState<'players' | 'teams' | 'custom_stats' | 'shot_class'>('players');
 
@@ -426,11 +428,31 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                             {p.jerseyNumber || '–'}
                           </td>
                           <td className="py-2.5 px-3">
-                            <div className="font-medium text-slate-100">{p.name}</div>
-                            {p.notes && (
-                              <div className="text-[11px] text-slate-400 truncate max-w-xs">
-                                {p.notes}
-                              </div>
+                            {onOpenPlayer ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPlayer(p.id)}
+                                className="text-left group cursor-pointer"
+                                title="Spielerseite & Statistiken öffnen"
+                              >
+                                <div className="font-medium text-slate-100 group-hover:text-orange-400 underline-offset-2 group-hover:underline">
+                                  {p.name}
+                                </div>
+                                {p.notes && (
+                                  <div className="text-[11px] text-slate-400 truncate max-w-xs">
+                                    {p.notes}
+                                  </div>
+                                )}
+                              </button>
+                            ) : (
+                              <>
+                                <div className="font-medium text-slate-100">{p.name}</div>
+                                {p.notes && (
+                                  <div className="text-[11px] text-slate-400 truncate max-w-xs">
+                                    {p.notes}
+                                  </div>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="py-2.5 px-3 font-mono text-slate-300">
@@ -445,6 +467,16 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                               : 'Nicht zugewiesen'}
                           </td>
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {onOpenPlayer && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPlayer(p.id)}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-orange-400 hover:bg-slate-800"
+                                title="Spielerseite öffnen"
+                              >
+                                <BarChart2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {

@@ -368,29 +368,35 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
         return created;
       }
 
+      // Always open missed-shot follow-up dialog when a Block is logged
+      if (
+        params.eventType === 'block' &&
+        (params.teamSide === 'home' || params.teamSide === 'away')
+      ) {
+        const shooterSide: 'home' | 'away' =
+          params.teamSide === 'home' ? 'away' : 'home';
+        setFollowUp({
+          kind: 'blocked_miss',
+          parentEvent: created,
+          shooterSide,
+        });
+        return created;
+      }
+
       // Intuitive Guided Follow-Up Prompts (Assist / Rebound)
       if (!settingsRef.current.enableFollowUpPrompts) {
+        setFollowUp(null);
         return created;
       }
       if (
         (params.eventType === 'shot_made_2' || params.eventType === 'shot_made_3') &&
         (params.teamSide === 'home' || params.teamSide === 'away')
       ) {
-        const mode =
-          params.teamSide === 'home'
-            ? currentGame.homeTrackingMode
-            : currentGame.awayTrackingMode;
-        const roster =
-          params.teamSide === 'home'
-            ? currentGame.homePlayerIds
-            : currentGame.awayPlayerIds;
-        if (mode === 'players' && roster.length > 1) {
-          setFollowUp({
-            kind: 'assist',
-            parentEvent: created,
-            shooterSide: params.teamSide,
-          });
-        }
+        setFollowUp({
+          kind: 'assist',
+          parentEvent: created,
+          shooterSide: params.teamSide,
+        });
       } else if (
         (params.eventType === 'shot_miss_2' ||
           params.eventType === 'shot_miss_3' ||

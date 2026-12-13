@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Play } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, ExternalLink, Play } from 'lucide-react';
 import type {
   CustomStat,
+  EventType,
   Game,
   GameEvent,
   Player,
@@ -13,10 +14,12 @@ import {
   computeShotClassificationStats,
   formatPct,
   type PlayStatsRow,
+  type TeamSeasonTotalsAvg,
 } from '../lib/stats';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
 import { SeasonClipModal, type SeasonClipItem } from './SeasonClipModal';
+import { BoxScoreTable } from './BoxScoreTable';
 
 interface SeasonAnalyticsProps {
   games: Game[];
@@ -31,6 +34,7 @@ interface SeasonAnalyticsProps {
     gameId: string,
     focus?: { timestampSec?: number; eventId?: string }
   ) => void;
+  onOpenPlayer?: (playerId: string, teamId?: string) => void;
 }
 
 type TrendMetric = 'pts' | 'fgPct' | 'fg3Pct' | 'reb' | 'ast' | 'pir';
@@ -54,12 +58,24 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
   shotClassifications,
   defaultPreRollSec = 10,
   onOpenGame,
+  onOpenPlayer,
 }) => {
-  const [selectedTeamId, setSelectedTeamId] = useState<string>('all');
+  const defaultTeamId = useMemo(() => {
+    const teamWithGames = teams.find((t) =>
+      games.some((g) => g.homeTeamId === t.id || g.awayTeamId === t.id)
+    );
+    return teamWithGames?.id || teams[0]?.id || '';
+  }, [teams, games]);
+
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(defaultTeamId);
   const [metric, setMetric] = useState<TrendMetric>('pts');
+  const [shotChartScope, setShotChartScope] = useState<'team' | 'opponent'>('team');
   const [selectedPlayerFilter, setSelectedPlayerFilter] = useState<string>('all');
+  const [selectedOppPlayerFilter, setSelectedOppPlayerFilter] = useState<string>('all');
   const [selectedClassFilters, setSelectedClassFilters] = useState<string[]>([]);
   const [selectedPlayFilter, setSelectedPlayFilter] = useState<string>('');
+  const [showOpponentBoxScores, setShowOpponentBoxScores] = useState<boolean>(true);
+  const [collapsedGameIds, setCollapsedGameIds] = useState<Record<string, boolean>>({});
   const [clipModal, setClipModal] = useState<{
     title: string;
     subtitle?: string;
@@ -67,35 +83,71 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     initialIndex: number;
   } | null>(null);
 
+  useEffect(() => {
+    if (!selectedTeamId || !teams.some((t) => t.id === selectedTeamId)) {
+      setSelectedTeamId(defaultTeamId);
+    }
+  }, [selectedTeamId, teams, defaultTeamId]);
+
+  const selectedTeam = useMemo(
+    () => teams.find((t) => t.id === selectedTeamId) || null,
+    [teams, selectedTeamId]
+  );
+
   const gamesById = useMemo(() => {
     const map = new Map<string, Game>();
     for (const g of games) map.set(g.id, g);
     return map;
   }, [games]);
 
-  const { trendPoints, playerAverages, allShotEvents } = useMemo(
-    () => computeMultiGameAnalytics(games, eventsByGame, playersById, selectedTeamId),
-    [games, eventsByGame, playersById, selectedTeamId]
+  const {
+    trendPoints,
+    playerAverages,
+    allShotEvents,
+    opponentShotEvents,
+    gameBoxScores,
+    teamAverages,
+    opponentAverages,
+  } = useMemo(
+    () =>
+      computeMultiGameAnalytics(
+        games,
+        eventsByGame,
+        playersById,
+        selectedTeamId,
+        customStats
+      ),
+    [games, eventsByGame, playersById, selectedTeamId, customStats]
   );
 
-  // All events scoped to the selected team (for Playbook evaluation & play filtering)
-  const allRelevantEvents = useMemo(() => {
-    const out: GameEvent[] = [];
+  // Events strictly scoped to the selected team vs opponents across matched games
+  const { allRelevantEvents, allOpponentEvents } = useMemo(() => {
+    if (!selectedTeamId) return { allRelevantEvents: [] as GameEvent[], allOpponentEvents: [] as GameEvent[] };
+    const teamOut: GameEvent[] = [];
+    const oppOut: GameEvent[] = [];
     for (const game of games) {
       const matchesTeam =
-        selectedTeamId === 'all' ||
-        game.homeTeamId === selectedTeamId ||
-        game.awayTeamId === selectedTeamId;
+        game.homeTeamId === selectedTeamId || game.awayTeamId === selectedTeamId;
       if (!matchesTeam) continue;
       const targetSide: 'home' | 'away' =
-        selectedTeamId !== 'all' && game.awayTeamId === selectedTeamId ? 'away' : 'home';
+        game.awayTeamId === selectedTeamId && game.homeTeamId !== selectedTeamId
+          ? 'away'
+          : 'home';
+      const oppSide: 'home' | 'away' = targetSide === 'home' ? 'away' : 'home';
+      const isSameTeamBothSides = game.homeTeamId === game.awayTeamId;
       const events = eventsByGame[game.id] || [];
       for (const ev of events) {
-        if (selectedTeamId !== 'all' && ev.teamSide !== targetSide) continue;
-        out.push(ev);
+        if (ev.teamSide === targetSide && (!ev.teamId || ev.teamId === selectedTeamId)) {
+          teamOut.push(ev);
+        } else if (
+          ev.teamSide === oppSide &&
+          (isSameTeamBothSides || !ev.teamId || ev.teamId !== selectedTeamId)
+        ) {
+          oppOut.push(ev);
+        }
       }
     }
-    return out;
+    return { allRelevantEvents: teamOut, allOpponentEvents: oppOut };
   }, [games, eventsByGame, selectedTeamId]);
 
   const availablePlayTags = useMemo(() => {
@@ -107,6 +159,34 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'de'));
   }, [allRelevantEvents]);
+
+  const opponentPlayTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of allOpponentEvents) {
+      for (const t of ev.tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'de'));
+  }, [allOpponentEvents]);
+
+  const opponentPlayerOptions = useMemo(() => {
+    const map = new Map<string, { playerId: string; name: string; jerseyNumber: string }>();
+    for (const ev of opponentShotEvents) {
+      if (!ev.playerId || ev.isTeamStat || map.has(ev.playerId)) continue;
+      const p = playersById.get(ev.playerId);
+      map.set(ev.playerId, {
+        playerId: ev.playerId,
+        name: p?.name || 'Spieler',
+        jerseyNumber: p?.jerseyNumber || '–',
+      });
+    }
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        (Number(a.jerseyNumber) || 999) - (Number(b.jerseyNumber) || 999) ||
+        a.name.localeCompare(b.name, 'de')
+    );
+  }, [opponentShotEvents, playersById]);
 
   // Collect all shot events (including shots without court coordinates) for classification splits
   const allRelevantShotEvents = useMemo(() => {
@@ -165,6 +245,11 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     return map;
   }, [shotClassifications]);
 
+  const shotChartBaseEvents =
+    shotChartScope === 'team' ? allShotEvents : opponentShotEvents;
+  const shotChartPlayTags =
+    shotChartScope === 'team' ? availablePlayTags : opponentPlayTags;
+
   const availableClassFilterLabels = useMemo(() => {
     const map = new Map<string, { label: string; color: string }>();
     for (const sc of shotClassifications) {
@@ -175,13 +260,26 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         map.set(row.label, { label: row.label, color: '#38bdf8' });
       }
     }
+    for (const ev of shotChartBaseEvents) {
+      for (const label of ev.shotClassifications || []) {
+        if (!map.has(label)) {
+          map.set(label, { label, color: '#38bdf8' });
+        }
+      }
+    }
     return Array.from(map.values());
-  }, [shotClassifications, classificationBreakdown]);
+  }, [shotClassifications, classificationBreakdown, shotChartBaseEvents]);
 
   const filteredShotEvents = useMemo(() => {
-    return allShotEvents.filter((e) => {
-      if (selectedPlayerFilter !== 'all' && e.playerId !== selectedPlayerFilter) {
-        return false;
+    return shotChartBaseEvents.filter((e) => {
+      if (shotChartScope === 'team') {
+        if (selectedPlayerFilter !== 'all' && e.playerId !== selectedPlayerFilter) {
+          return false;
+        }
+      } else {
+        if (selectedOppPlayerFilter !== 'all' && e.playerId !== selectedOppPlayerFilter) {
+          return false;
+        }
       }
       if (selectedPlayFilter && !e.tags.includes(selectedPlayFilter)) {
         return false;
@@ -194,7 +292,14 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       }
       return true;
     });
-  }, [allShotEvents, selectedPlayerFilter, selectedPlayFilter, selectedClassFilters]);
+  }, [
+    shotChartBaseEvents,
+    shotChartScope,
+    selectedPlayerFilter,
+    selectedOppPlayerFilter,
+    selectedPlayFilter,
+    selectedClassFilters,
+  ]);
 
   const openClipsForEvents = useCallback(
     (
@@ -232,7 +337,17 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
   );
 
   const handleSelectPlay = (row: PlayStatsRow) => {
+    setShotChartScope('team');
+    setSelectedOppPlayerFilter('all');
     setSelectedPlayFilter((prev) => (prev === row.playName ? '' : row.playName));
+  };
+
+  const handleShotChartScopeChange = (nextScope: 'team' | 'opponent') => {
+    if (nextScope === shotChartScope) return;
+    setShotChartScope(nextScope);
+    setSelectedPlayFilter('');
+    setSelectedClassFilters([]);
+    setSelectedOppPlayerFilter('all');
   };
 
   const handleOpenPlayClips = (row: PlayStatsRow) => {
@@ -244,16 +359,21 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     );
   };
 
+  const shotChartModalTitle =
+    shotChartScope === 'team'
+      ? `Saison Shot Chart – ${selectedTeam?.name || 'Team'}`
+      : 'Saison Shot Chart – Gegner';
+
   const handleOpenShotClip = useCallback(
     (ev: GameEvent) => {
       openClipsForEvents(
-        'Saison Shot Chart – Würfe',
+        shotChartModalTitle,
         `${filteredShotEvents.length} gefilterte Würfe`,
         filteredShotEvents,
         ev.id
       );
     },
-    [filteredShotEvents, openClipsForEvents]
+    [shotChartModalTitle, filteredShotEvents, openClipsForEvents]
   );
 
   const toggleClassFilter = (label: string) => {
@@ -322,8 +442,159 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     return { w, h, padL, padR, padT, padB, plotH, maxVal, points, linePath, areaPath };
   }, [trendPoints, metric]);
 
+  const orderedGameBoxScores = useMemo(
+    () => [...gameBoxScores].reverse(),
+    [gameBoxScores]
+  );
+
+  const allCollapsed =
+    orderedGameBoxScores.length > 0 &&
+    orderedGameBoxScores.every((gbs) => Boolean(collapsedGameIds[gbs.game.id]));
+
+  const toggleAllBoxScores = () => {
+    if (allCollapsed) {
+      setCollapsedGameIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const gbs of orderedGameBoxScores) {
+        next[gbs.game.id] = true;
+      }
+      setCollapsedGameIds(next);
+    }
+  };
+
+  const openGameBoxScoreClips = useCallback(
+    (
+      game: Game,
+      side: 'home' | 'away',
+      teamLabel: string,
+      playerId: string | null,
+      eventTypes?: EventType[]
+    ) => {
+      const gameEvents = (eventsByGame[game.id] || []).filter((ev) => {
+        if (ev.teamSide !== side) return false;
+        if (playerId === '__team__') {
+          if (!ev.isTeamStat && ev.playerId) return false;
+        } else if (playerId && ev.playerId !== playerId) {
+          return false;
+        }
+        if (eventTypes && eventTypes.length > 0 && !eventTypes.includes(ev.eventType)) {
+          return false;
+        }
+        return true;
+      });
+      if (gameEvents.length === 0) return;
+      const playerObj =
+        playerId && playerId !== '__team__' ? playersById.get(playerId) : undefined;
+      const actorTitle = playerObj
+        ? `#${playerObj.jerseyNumber || '–'} ${playerObj.name}`
+        : playerId === '__team__'
+        ? `${teamLabel} (Team)`
+        : teamLabel;
+      openClipsForEvents(
+        `${actorTitle} · ${game.title}`,
+        `${gameEvents.length} Aktionen am ${game.date}`,
+        gameEvents
+      );
+    },
+    [eventsByGame, playersById, openClipsForEvents]
+  );
+
   const activeMetricMeta = METRIC_OPTIONS.find((m) => m.key === metric)!;
   const visibleCustomStats = customStats.filter((c) => c.includeInBoxScore);
+
+  const formatSignedDiff = (val: number) => {
+    const rounded = Number(val.toFixed(1));
+    if (rounded > 0) return `+${rounded.toFixed(1)}`;
+    return rounded.toFixed(1);
+  };
+
+  const renderAvgRow = (
+    label: string,
+    subLabel: string,
+    avg: TeamSeasonTotalsAvg,
+    accentClass: string,
+    dotColor?: string
+  ) => (
+    <tr className="hover:bg-slate-800/35 text-xs">
+      <td className="py-2.5 px-3 sticky left-0 bg-slate-900 whitespace-nowrap">
+        <div className="flex items-center gap-2">
+          {dotColor && (
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: dotColor }}
+            />
+          )}
+          <div>
+            <div className={`font-semibold ${accentClass}`}>{label}</div>
+            <div className="text-[11px] text-slate-500">{subLabel}</div>
+          </div>
+        </div>
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {avg.gamesPlayed}
+      </td>
+      <td className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-bold ${accentClass}`}>
+        {avg.ppg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+        {avg.fgmPg.toFixed(1)}-{avg.fgaPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {formatPct(avg.fgmTotal, avg.fgaTotal)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+        {avg.fg3mPg.toFixed(1)}-{avg.fg3aPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {formatPct(avg.fg3mTotal, avg.fg3aTotal)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+        {avg.ftmPg.toFixed(1)}-{avg.ftaPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {formatPct(avg.ftmTotal, avg.ftaTotal)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+        {avg.orebPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+        {avg.drebPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
+        {avg.rebPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+        {avg.astPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {avg.stlPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+        {avg.blkPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+        {avg.tovPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+        {avg.pfPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300">
+        {avg.fdPg.toFixed(1)}
+      </td>
+      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
+        {avg.pirPg.toFixed(1)}
+      </td>
+      {visibleCustomStats.map((cs) => (
+        <td
+          key={cs.id}
+          className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+        >
+          {(avg.customPg[cs.id] || 0).toFixed(1)}
+        </td>
+      ))}
+    </tr>
+  );
 
   return (
     <div className="space-y-6">
@@ -333,7 +604,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             Leistungsanalyse über die Zeit
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Entwicklung von Punkten, Wurfquoten und Spielerdurchschnitten über alle analysierten Spiele hinweg.
+            Entwicklung von Punkten, Wurfquoten, Gegner-Durchschnitten und Spiel-Boxscores für das gewählte Team.
           </p>
         </div>
 
@@ -343,15 +614,25 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
           )}
           <select
             value={selectedTeamId}
-            onChange={(e) => setSelectedTeamId(e.target.value)}
+            onChange={(e) => {
+              setSelectedTeamId(e.target.value);
+              setShotChartScope('team');
+              setSelectedPlayerFilter('all');
+              setSelectedOppPlayerFilter('all');
+              setSelectedPlayFilter('');
+              setSelectedClassFilters([]);
+            }}
             className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
           >
-            <option value="all">Alle Spiele (Heimteam-Fokus)</option>
-            {teams.map((t) => (
-              <option key={t.id} value={t.id}>
-                Team: {t.name}
-              </option>
-            ))}
+            {teams.length === 0 ? (
+              <option value="">Kein Team angelegt</option>
+            ) : (
+              teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Team: {t.name}
+                </option>
+              ))
+            )}
           </select>
         </div>
       </div>
@@ -359,12 +640,56 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
-          { label: 'Spiele', value: String(kpis.gp) },
-          { label: 'Ø Punkte', value: kpis.ppg },
-          { label: 'Feldwurf %', value: kpis.fgPct },
-          { label: 'Dreier %', value: kpis.fg3Pct },
-          { label: 'Ø Rebounds', value: kpis.rpg },
-          { label: 'Ø Assists', value: kpis.apg },
+          {
+            label: 'Spiele',
+            value: String(kpis.gp),
+            sub: teamAverages
+              ? `Bilanz: ${teamAverages.wins}-${teamAverages.losses}${
+                  teamAverages.ties > 0 ? `-${teamAverages.ties}` : ''
+                }`
+              : undefined,
+          },
+          {
+            label: 'Ø Punkte',
+            value: kpis.ppg,
+            sub: opponentAverages
+              ? `Gegner: Ø ${opponentAverages.ppg.toFixed(1)}`
+              : undefined,
+          },
+          {
+            label: 'Feldwurf %',
+            value: kpis.fgPct,
+            sub: opponentAverages
+              ? `Gegner: ${formatPct(
+                  opponentAverages.fgmTotal,
+                  opponentAverages.fgaTotal
+                )}`
+              : undefined,
+          },
+          {
+            label: 'Dreier %',
+            value: kpis.fg3Pct,
+            sub: opponentAverages
+              ? `Gegner: ${formatPct(
+                  opponentAverages.fg3mTotal,
+                  opponentAverages.fg3aTotal
+                )}`
+              : undefined,
+          },
+          {
+            label: 'Ø Rebounds',
+            value: kpis.rpg,
+            sub: opponentAverages
+              ? `Gegner: Ø ${opponentAverages.rebPg.toFixed(1)}`
+              : undefined,
+          },
+          {
+            label: 'Ø Assists',
+            value: kpis.apg,
+            sub: opponentAverages
+              ? `Gegner: Ø ${opponentAverages.astPg.toFixed(1)}`
+              : undefined,
+          },
         ].map((item) => (
           <div
             key={item.label}
@@ -374,9 +699,204 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-100">
               {item.value}
             </div>
+            {item.sub && (
+              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                {item.sub}
+              </div>
+            )}
           </div>
         ))}
       </div>
+
+      {/* Team vs Opponent Season Averages */}
+      {teamAverages && opponentAverages && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold font-display text-slate-100">
+                Team- &amp; Gegner-Durchschnitt (pro Spiel)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Direktvergleich zwischen {selectedTeam?.name || 'Team'} und dem Durchschnitt aller Gegner über {teamAverages.gamesPlayed} {teamAverages.gamesPlayed === 1 ? 'Spiel' : 'Spiele'}.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                  <th className="py-2.5 px-3 sticky left-0 bg-slate-950/90 whitespace-nowrap">
+                    Team / Vergleich
+                  </th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">GP</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">FG</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">3P</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">FT</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">OR</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">DR</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">STL</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">BLK</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">PF</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">FD</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
+                  {visibleCustomStats.map((cs) => (
+                    <th
+                      key={cs.id}
+                      title={cs.label}
+                      className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
+                    >
+                      {cs.code}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {renderAvgRow(
+                  selectedTeam?.name || 'Team',
+                  `${teamAverages.ptsTotal} Punkte gesamt`,
+                  teamAverages,
+                  'text-orange-400',
+                  selectedTeam?.color || '#f97316'
+                )}
+                {renderAvgRow(
+                  'Gegner-Durchschnitt',
+                  `${opponentAverages.ptsTotal} Gegenpunkte gesamt`,
+                  opponentAverages,
+                  'text-sky-400',
+                  '#38bdf8'
+                )}
+                <tr className="bg-slate-950/60 text-xs font-mono tabular-nums">
+                  <td className="py-2 px-3 sticky left-0 bg-slate-950/90 text-[11px] font-sans font-medium text-slate-400 whitespace-nowrap">
+                    Differenz (Team vs. Gegner)
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-500">–</td>
+                  <td
+                    className={`py-2 px-2.5 text-right font-semibold ${
+                      teamAverages.ppg - opponentAverages.ppg >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {formatSignedDiff(teamAverages.ppg - opponentAverages.ppg)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-500">–</td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.fgPct - opponentAverages.fgPct >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {teamAverages.fgaTotal > 0 && opponentAverages.fgaTotal > 0
+                      ? `${teamAverages.fgPct - opponentAverages.fgPct >= 0 ? '+' : ''}${
+                          teamAverages.fgPct - opponentAverages.fgPct
+                        }%`
+                      : '–'}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-500">–</td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.fg3Pct - opponentAverages.fg3Pct >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {teamAverages.fg3aTotal > 0 && opponentAverages.fg3aTotal > 0
+                      ? `${teamAverages.fg3Pct - opponentAverages.fg3Pct >= 0 ? '+' : ''}${
+                          teamAverages.fg3Pct - opponentAverages.fg3Pct
+                        }%`
+                      : '–'}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-500">–</td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.ftPct - opponentAverages.ftPct >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {teamAverages.ftaTotal > 0 && opponentAverages.ftaTotal > 0
+                      ? `${teamAverages.ftPct - opponentAverages.ftPct >= 0 ? '+' : ''}${
+                          teamAverages.ftPct - opponentAverages.ftPct
+                        }%`
+                      : '–'}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-400">
+                    {formatSignedDiff(teamAverages.orebPg - opponentAverages.orebPg)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-400">
+                    {formatSignedDiff(teamAverages.drebPg - opponentAverages.drebPg)}
+                  </td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.rebPg - opponentAverages.rebPg >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {formatSignedDiff(teamAverages.rebPg - opponentAverages.rebPg)}
+                  </td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.astPg - opponentAverages.astPg >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {formatSignedDiff(teamAverages.astPg - opponentAverages.astPg)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-300">
+                    {formatSignedDiff(teamAverages.stlPg - opponentAverages.stlPg)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-300">
+                    {formatSignedDiff(teamAverages.blkPg - opponentAverages.blkPg)}
+                  </td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.tovPg - opponentAverages.tovPg <= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {formatSignedDiff(teamAverages.tovPg - opponentAverages.tovPg)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-400">
+                    {formatSignedDiff(teamAverages.pfPg - opponentAverages.pfPg)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right text-slate-300">
+                    {formatSignedDiff(teamAverages.fdPg - opponentAverages.fdPg)}
+                  </td>
+                  <td
+                    className={`py-2 px-2.5 text-right ${
+                      teamAverages.pirPg - opponentAverages.pirPg >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {formatSignedDiff(teamAverages.pirPg - opponentAverages.pirPg)}
+                  </td>
+                  {visibleCustomStats.map((cs) => (
+                    <td key={cs.id} className="py-2 px-2.5 text-right text-slate-400">
+                      {formatSignedDiff(
+                        (teamAverages.customPg[cs.id] || 0) -
+                          (opponentAverages.customPg[cs.id] || 0)
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Trend Chart + Aggregated Shot Chart */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -510,24 +1030,60 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         {/* Multi-Game Shot Chart */}
         <div className="xl:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold font-display text-slate-100">
-              Saison Shot Chart ({filteredShotEvents.length} Würfe)
-            </h2>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {availablePlayTags.length > 0 && (
-                <select
-                  value={selectedPlayFilter}
-                  onChange={(e) => setSelectedPlayFilter(e.target.value)}
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-orange-500"
-                >
-                  <option value="">Alle Spielzüge</option>
-                  {availablePlayTags.map((tag) => (
-                    <option key={tag} value={tag}>
-                      {tag}
-                    </option>
-                  ))}
-                </select>
-              )}
+            <div>
+              <h2 className="text-sm font-semibold font-display text-slate-100">
+                Saison Shot Chart ({filteredShotEvents.length} Würfe)
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {shotChartScope === 'team'
+                  ? `Nur Würfe von ${selectedTeam?.name || 'diesem Team'}`
+                  : `Würfe aller Gegner gegen ${selectedTeam?.name || 'dieses Team'}`}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => handleShotChartScopeChange('team')}
+                title={selectedTeam?.name || 'Team'}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 max-w-[140px] truncate ${
+                  shotChartScope === 'team'
+                    ? 'bg-orange-500 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {selectedTeam?.name || 'Team'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleShotChartScopeChange('opponent')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  shotChartScope === 'opponent'
+                    ? 'bg-sky-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Gegner
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {shotChartPlayTags.length > 0 && (
+              <select
+                value={selectedPlayFilter}
+                onChange={(e) => setSelectedPlayFilter(e.target.value)}
+                className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-orange-500"
+              >
+                <option value="">Alle Spielzüge</option>
+                {shotChartPlayTags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+              </select>
+            )}
+            {shotChartScope === 'team' ? (
               <select
                 value={selectedPlayerFilter}
                 onChange={(e) => setSelectedPlayerFilter(e.target.value)}
@@ -540,24 +1096,39 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   </option>
                 ))}
               </select>
-              {filteredShotEvents.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    openClipsForEvents(
-                      'Saison Shot Chart – Würfe',
-                      `${filteredShotEvents.length} gefilterte Würfe`,
-                      filteredShotEvents
-                    )
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-                  title="Alle gefilterten Würfe als Video-Playlist abspielen"
+            ) : (
+              opponentPlayerOptions.length > 0 && (
+                <select
+                  value={selectedOppPlayerFilter}
+                  onChange={(e) => setSelectedOppPlayerFilter(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500"
                 >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>Clips ({filteredShotEvents.length})</span>
-                </button>
-              )}
-            </div>
+                  <option value="all">Alle Gegner-Spieler</option>
+                  {opponentPlayerOptions.map((p) => (
+                    <option key={p.playerId} value={p.playerId}>
+                      #{p.jerseyNumber} {p.name}
+                    </option>
+                  ))}
+                </select>
+              )
+            )}
+            {filteredShotEvents.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  openClipsForEvents(
+                    shotChartModalTitle,
+                    `${filteredShotEvents.length} gefilterte Würfe`,
+                    filteredShotEvents
+                  )
+                }
+                className="ml-auto px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                title="Alle gefilterten Würfe als Video-Playlist abspielen"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>Clips ({filteredShotEvents.length})</span>
+              </button>
+            )}
           </div>
 
           {availableClassFilterLabels.length > 0 && (
@@ -589,13 +1160,23 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
           <ShotChart
             events={filteredShotEvents}
             playersById={playersById}
-            homeColor="#f97316"
-            awayColor="#38bdf8"
+            homeColor={
+              shotChartScope === 'team' ? selectedTeam?.color || '#f97316' : '#38bdf8'
+            }
+            awayColor={
+              shotChartScope === 'team' ? selectedTeam?.color || '#f97316' : '#38bdf8'
+            }
             onSelectShotEvent={handleOpenShotClip}
           />
-          {filteredShotEvents.length > 0 && (
+          {filteredShotEvents.length > 0 ? (
             <p className="text-[11px] text-slate-500">
               Klick auf einen Wurfmarker oder auf „Clips“ öffnet die Videoszene direkt.
+            </p>
+          ) : (
+            <p className="text-[11px] text-slate-500">
+              {shotChartScope === 'team'
+                ? 'Keine Würfe mit Court-Position für dieses Team vorhanden.'
+                : 'Keine Gegner-Würfe mit Court-Position vorhanden.'}
             </p>
           )}
         </div>
@@ -829,11 +1410,30 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 playerAverages.map((row) => (
                   <tr key={row.playerId} className="hover:bg-slate-800/35 text-xs">
                     <td className="py-2.5 px-3 whitespace-nowrap">
-                      <span className="font-mono text-orange-400 mr-2">
-                        #{row.jerseyNumber}
-                      </span>
-                      <span className="font-medium text-slate-100">{row.name}</span>
-                      <span className="text-slate-500 ml-1.5">{row.position}</span>
+                      {onOpenPlayer ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPlayer(row.playerId, selectedTeamId)}
+                          className="text-left inline-flex items-center hover:text-orange-400 transition-colors cursor-pointer group"
+                          title="Spielerseite öffnen"
+                        >
+                          <span className="font-mono text-orange-400 mr-2">
+                            #{row.jerseyNumber}
+                          </span>
+                          <span className="font-medium text-slate-100 group-hover:text-orange-400 underline-offset-2 group-hover:underline">
+                            {row.name}
+                          </span>
+                          <span className="text-slate-500 ml-1.5">{row.position}</span>
+                        </button>
+                      ) : (
+                        <>
+                          <span className="font-mono text-orange-400 mr-2">
+                            #{row.jerseyNumber}
+                          </span>
+                          <span className="font-medium text-slate-100">{row.name}</span>
+                          <span className="text-slate-500 ml-1.5">{row.position}</span>
+                        </>
+                      )}
                     </td>
                     <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
                       {row.gamesPlayed}
@@ -910,6 +1510,179 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Game-by-Game Box Score Listing */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold font-display text-slate-100">
+              Boxscores aus den Spielen ({orderedGameBoxScores.length})
+            </h2>
+            <p className="text-xs text-slate-400">
+              Einzelspieler- und Team-Boxscores aller Spiele von {selectedTeam?.name || 'diesem Team'}. Klick auf Spieler oder Werte öffnet die Video-Clips.
+            </p>
+          </div>
+
+          {orderedGameBoxScores.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowOpponentBoxScores(true)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    showOpponentBoxScores
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Team &amp; Gegner
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowOpponentBoxScores(false)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    !showOpponentBoxScores
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Nur {selectedTeam?.name || 'Team'}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={toggleAllBoxScores}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition-colors whitespace-nowrap"
+              >
+                {allCollapsed ? 'Alle ausklappen' : 'Alle einklappen'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {orderedGameBoxScores.length === 0 ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">
+            Für {selectedTeam?.name || 'dieses Team'} liegen noch keine Spiele vor.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {orderedGameBoxScores.map((gbs) => {
+              const isCollapsed = Boolean(collapsedGameIds[gbs.game.id]);
+              const isWin = gbs.teamTotals.pts > gbs.oppTotals.pts;
+              const isLoss = gbs.teamTotals.pts < gbs.oppTotals.pts;
+
+              return (
+                <div
+                  key={gbs.game.id}
+                  className="bg-slate-900/50 border border-slate-800 rounded-xl overflow-hidden"
+                >
+                  <div className="px-4 py-3 bg-slate-900 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedGameIds((prev) => ({
+                          ...prev,
+                          [gbs.game.id]: !prev[gbs.game.id],
+                        }))
+                      }
+                      className="flex-1 min-w-0 flex flex-wrap items-center gap-2.5 text-left cursor-pointer group"
+                    >
+                      <span className="text-slate-400 group-hover:text-slate-200 shrink-0">
+                        {isCollapsed ? (
+                          <ChevronDown className="w-4 h-4" />
+                        ) : (
+                          <ChevronUp className="w-4 h-4" />
+                        )}
+                      </span>
+                      <span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
+                        {gbs.game.date}
+                      </span>
+                      <span className="text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300 shrink-0">
+                        {gbs.targetSide === 'home' ? 'Heim' : 'Auswärts'}
+                      </span>
+                      <span className="text-sm font-semibold font-display text-slate-100 truncate">
+                        {gbs.targetSide === 'home' ? 'vs.' : '@'} {gbs.oppTeamName}
+                      </span>
+                      {gbs.game.competition && (
+                        <span className="text-xs text-slate-500 truncate hidden sm:inline">
+                          · {gbs.game.competition}
+                        </span>
+                      )}
+                    </button>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span
+                        className={`px-2.5 py-1 rounded-lg font-mono tabular-nums text-xs font-bold border ${
+                          isWin
+                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                            : isLoss
+                            ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {isWin ? 'S ' : isLoss ? 'N ' : ''}
+                        {gbs.teamTotals.pts} : {gbs.oppTotals.pts}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenGame(gbs.game.id)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Spiel öffnen</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!isCollapsed && (
+                    <div className="p-3 sm:p-4 space-y-3 border-t border-slate-800/80">
+                      <BoxScoreTable
+                        teamName={gbs.teamName}
+                        teamColor={gbs.teamColor}
+                        trackingMode={gbs.teamTrackingMode}
+                        rows={gbs.teamRows}
+                        totals={gbs.teamTotals}
+                        customStats={customStats}
+                        onFilterByPlayer={(playerId, eventTypes) =>
+                          openGameBoxScoreClips(
+                            gbs.game,
+                            gbs.targetSide,
+                            gbs.teamName,
+                            playerId,
+                            eventTypes
+                          )
+                        }
+                      />
+
+                      {showOpponentBoxScores && (
+                        <BoxScoreTable
+                          teamName={`${gbs.oppTeamName} (Gegner)`}
+                          teamColor={gbs.oppTeamColor}
+                          trackingMode={gbs.oppTrackingMode}
+                          rows={gbs.oppRows}
+                          totals={gbs.oppTotals}
+                          customStats={customStats}
+                          onFilterByPlayer={(playerId, eventTypes) =>
+                            openGameBoxScoreClips(
+                              gbs.game,
+                              gbs.oppSide,
+                              gbs.oppTeamName,
+                              playerId,
+                              eventTypes
+                            )
+                          }
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <SeasonClipModal

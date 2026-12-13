@@ -638,19 +638,217 @@ export interface PlayerSeasonRow {
   customTotals: Record<string, number>;
 }
 
+export interface TeamSeasonTotalsAvg {
+  gamesPlayed: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  ptsTotal: number;
+  ppg: number;
+  fgmTotal: number;
+  fgaTotal: number;
+  fgmPg: number;
+  fgaPg: number;
+  fgPct: number;
+  fg3mTotal: number;
+  fg3aTotal: number;
+  fg3mPg: number;
+  fg3aPg: number;
+  fg3Pct: number;
+  ftmTotal: number;
+  ftaTotal: number;
+  ftmPg: number;
+  ftaPg: number;
+  ftPct: number;
+  orebTotal: number;
+  orebPg: number;
+  drebTotal: number;
+  drebPg: number;
+  rebTotal: number;
+  rebPg: number;
+  astTotal: number;
+  astPg: number;
+  stlTotal: number;
+  stlPg: number;
+  blkTotal: number;
+  blkPg: number;
+  tovTotal: number;
+  tovPg: number;
+  pfTotal: number;
+  pfPg: number;
+  fdTotal: number;
+  fdPg: number;
+  pirTotal: number;
+  pirPg: number;
+  customTotals: Record<string, number>;
+  customPg: Record<string, number>;
+}
+
+export interface GameBoxScoreSummary {
+  game: Game;
+  targetSide: 'home' | 'away';
+  oppSide: 'home' | 'away';
+  teamName: string;
+  teamColor: string;
+  teamTrackingMode: 'players' | 'team_only';
+  teamRows: BoxScoreRow[];
+  teamTotals: BoxScoreRow;
+  oppTeamName: string;
+  oppTeamColor: string;
+  oppTrackingMode: 'players' | 'team_only';
+  oppRows: BoxScoreRow[];
+  oppTotals: BoxScoreRow;
+}
+
+function buildTeamSeasonAverages(
+  rows: BoxScoreRow[],
+  otherRows: BoxScoreRow[],
+  customStats: CustomStat[]
+): TeamSeasonTotalsAvg | null {
+  const gp = rows.length;
+  if (gp === 0) return null;
+
+  let wins = 0;
+  let losses = 0;
+  let ties = 0;
+  let ptsTotal = 0;
+  let fgmTotal = 0;
+  let fgaTotal = 0;
+  let fg3mTotal = 0;
+  let fg3aTotal = 0;
+  let ftmTotal = 0;
+  let ftaTotal = 0;
+  let orebTotal = 0;
+  let drebTotal = 0;
+  let rebTotal = 0;
+  let astTotal = 0;
+  let stlTotal = 0;
+  let blkTotal = 0;
+  let tovTotal = 0;
+  let pfTotal = 0;
+  let fdTotal = 0;
+  let pirTotal = 0;
+  const customTotals: Record<string, number> = {};
+
+  for (const cs of customStats) {
+    customTotals[cs.id] = 0;
+  }
+
+  for (let i = 0; i < gp; i++) {
+    const r = rows[i];
+    const opp = otherRows[i];
+    if (r.pts > opp.pts) wins += 1;
+    else if (r.pts < opp.pts) losses += 1;
+    else ties += 1;
+
+    ptsTotal += r.pts;
+    fgmTotal += r.fgm;
+    fgaTotal += r.fga;
+    fg3mTotal += r.fg3m;
+    fg3aTotal += r.fg3a;
+    ftmTotal += r.ftm;
+    ftaTotal += r.fta;
+    orebTotal += r.oreb;
+    drebTotal += r.dreb;
+    rebTotal += r.reb;
+    astTotal += r.ast;
+    stlTotal += r.stl;
+    blkTotal += r.blk;
+    tovTotal += r.tov;
+    pfTotal += r.pf;
+    fdTotal += r.fd;
+    pirTotal += r.pir;
+
+    for (const [csId, count] of Object.entries(r.customCounts)) {
+      customTotals[csId] = (customTotals[csId] || 0) + count;
+    }
+  }
+
+  const avg1 = (v: number) => Number((v / gp).toFixed(1));
+  const customPg: Record<string, number> = {};
+  for (const [csId, total] of Object.entries(customTotals)) {
+    customPg[csId] = avg1(total);
+  }
+
+  return {
+    gamesPlayed: gp,
+    wins,
+    losses,
+    ties,
+    ptsTotal,
+    ppg: avg1(ptsTotal),
+    fgmTotal,
+    fgaTotal,
+    fgmPg: avg1(fgmTotal),
+    fgaPg: avg1(fgaTotal),
+    fgPct: fgaTotal > 0 ? Math.round((fgmTotal / fgaTotal) * 100) : 0,
+    fg3mTotal,
+    fg3aTotal,
+    fg3mPg: avg1(fg3mTotal),
+    fg3aPg: avg1(fg3aTotal),
+    fg3Pct: fg3aTotal > 0 ? Math.round((fg3mTotal / fg3aTotal) * 100) : 0,
+    ftmTotal,
+    ftaTotal,
+    ftmPg: avg1(ftmTotal),
+    ftaPg: avg1(ftaTotal),
+    ftPct: ftaTotal > 0 ? Math.round((ftmTotal / ftaTotal) * 100) : 0,
+    orebTotal,
+    orebPg: avg1(orebTotal),
+    drebTotal,
+    drebPg: avg1(drebTotal),
+    rebTotal,
+    rebPg: avg1(rebTotal),
+    astTotal,
+    astPg: avg1(astTotal),
+    stlTotal,
+    stlPg: avg1(stlTotal),
+    blkTotal,
+    blkPg: avg1(blkTotal),
+    tovTotal,
+    tovPg: avg1(tovTotal),
+    pfTotal,
+    pfPg: avg1(pfTotal),
+    fdTotal,
+    fdPg: avg1(fdTotal),
+    pirTotal,
+    pirPg: avg1(pirTotal),
+    customTotals,
+    customPg,
+  };
+}
+
 export function computeMultiGameAnalytics(
   games: Game[],
   eventsByGame: Record<string, GameEvent[]>,
   playersById: Map<string, Player>,
-  selectedTeamId: string
+  selectedTeamId: string,
+  customStats: CustomStat[] = []
 ): {
   trendPoints: GameTrendPoint[];
   playerAverages: PlayerSeasonRow[];
   allShotEvents: GameEvent[];
+  opponentShotEvents: GameEvent[];
+  gameBoxScores: GameBoxScoreSummary[];
+  teamAverages: TeamSeasonTotalsAvg | null;
+  opponentAverages: TeamSeasonTotalsAvg | null;
 } {
+  if (!selectedTeamId) {
+    return {
+      trendPoints: [],
+      playerAverages: [],
+      allShotEvents: [],
+      opponentShotEvents: [],
+      gameBoxScores: [],
+      teamAverages: null,
+      opponentAverages: null,
+    };
+  }
+
   const sortedGames = [...games].sort((a, b) => a.date.localeCompare(b.date));
   const trendPoints: GameTrendPoint[] = [];
   const allShotEvents: GameEvent[] = [];
+  const opponentShotEvents: GameEvent[] = [];
+  const gameBoxScores: GameBoxScoreSummary[] = [];
 
   const playerAgg = new Map<
     string,
@@ -676,35 +874,48 @@ export function computeMultiGameAnalytics(
   >();
 
   for (const game of sortedGames) {
-    const events = eventsByGame[game.id] || [];
     const matchesTeam =
-      selectedTeamId === 'all' ||
       game.homeTeamId === selectedTeamId ||
       game.awayTeamId === selectedTeamId;
     if (!matchesTeam) continue;
 
-    // Determine which side represents the selected team (or home by default when 'all')
+    const events = eventsByGame[game.id] || [];
     const targetSide: 'home' | 'away' =
-      selectedTeamId !== 'all' && game.awayTeamId === selectedTeamId ? 'away' : 'home';
+      game.awayTeamId === selectedTeamId && game.homeTeamId !== selectedTeamId
+        ? 'away'
+        : 'home';
     const oppSide: 'home' | 'away' = targetSide === 'home' ? 'away' : 'home';
+    const isSameTeamBothSides = game.homeTeamId === game.awayTeamId;
 
-    let pts = 0;
-    let oppPts = 0;
-    let fgm = 0;
-    let fga = 0;
-    let fg3m = 0;
-    let fg3a = 0;
-    let ftm = 0;
-    let fta = 0;
-    let reb = 0;
-    let ast = 0;
-    let tov = 0;
-    let stl = 0;
-    let blk = 0;
-    let pf = 0;
-    let fd = 0;
+    const teamBox = computeBoxScore(events, targetSide, playersById, game, customStats);
+    const oppBox = computeBoxScore(events, oppSide, playersById, game, customStats);
+
+    gameBoxScores.push({
+      game,
+      targetSide,
+      oppSide,
+      teamName: targetSide === 'home' ? game.homeTeamName : game.awayTeamName,
+      teamColor: targetSide === 'home' ? game.homeTeamColor : game.awayTeamColor,
+      teamTrackingMode:
+        targetSide === 'home' ? game.homeTrackingMode : game.awayTrackingMode,
+      teamRows: teamBox.rows,
+      teamTotals: teamBox.totals,
+      oppTeamName: oppSide === 'home' ? game.homeTeamName : game.awayTeamName,
+      oppTeamColor: oppSide === 'home' ? game.homeTeamColor : game.awayTeamColor,
+      oppTrackingMode:
+        oppSide === 'home' ? game.homeTrackingMode : game.awayTrackingMode,
+      oppRows: oppBox.rows,
+      oppTotals: oppBox.totals,
+    });
 
     for (const ev of events) {
+      const isTeamSideEvent =
+        ev.teamSide === targetSide &&
+        (!ev.teamId || ev.teamId === selectedTeamId);
+      const isOppSideEvent =
+        ev.teamSide === oppSide &&
+        (isSameTeamBothSides || !ev.teamId || ev.teamId !== selectedTeamId);
+
       if (
         (ev.eventType === 'shot_made_2' ||
           ev.eventType === 'shot_miss_2' ||
@@ -713,64 +924,18 @@ export function computeMultiGameAnalytics(
         ev.shotX >= 0 &&
         ev.shotY >= 0
       ) {
-        if (selectedTeamId === 'all' || ev.teamSide === targetSide) {
+        if (isTeamSideEvent) {
           allShotEvents.push(ev);
+        } else if (isOppSideEvent) {
+          opponentShotEvents.push(ev);
         }
       }
 
-      if (ev.teamSide === oppSide) {
-        if (ev.eventType === 'shot_made_2') oppPts += 2;
-        else if (ev.eventType === 'shot_made_3') oppPts += 3;
-        else if (ev.eventType === 'ft_made') oppPts += 1;
-      }
-
-      const includeForTeamTrend =
-        selectedTeamId === 'all' ? ev.teamSide === 'home' : ev.teamSide === targetSide;
-
-      if (includeForTeamTrend) {
-        if (ev.eventType === 'shot_made_2') {
-          pts += 2;
-          fgm += 1;
-          fga += 1;
-        } else if (ev.eventType === 'shot_miss_2') {
-          fga += 1;
-        } else if (ev.eventType === 'shot_made_3') {
-          pts += 3;
-          fgm += 1;
-          fga += 1;
-          fg3m += 1;
-          fg3a += 1;
-        } else if (ev.eventType === 'shot_miss_3') {
-          fga += 1;
-          fg3a += 1;
-        } else if (ev.eventType === 'ft_made') {
-          pts += 1;
-          ftm += 1;
-          fta += 1;
-        } else if (ev.eventType === 'ft_miss') {
-          fta += 1;
-        } else if (ev.eventType === 'rebound_off' || ev.eventType === 'rebound_def') {
-          reb += 1;
-        } else if (ev.eventType === 'assist') {
-          ast += 1;
-        } else if (ev.eventType === 'turnover') {
-          tov += 1;
-        } else if (ev.eventType === 'steal') {
-          stl += 1;
-        } else if (ev.eventType === 'block') {
-          blk += 1;
-        } else if (ev.eventType === 'foul' || ev.eventType === 'foul_offensive') {
-          pf += 1;
-        } else if (ev.eventType === 'foul_drawn') {
-          fd += 1;
-        }
-      }
-
-      // Player aggregation (across selected team or all players)
+      // Player aggregation (across selected team)
       const includeForPlayer =
         ev.playerId &&
         !ev.isTeamStat &&
-        (selectedTeamId === 'all' || ev.teamSide === targetSide);
+        isTeamSideEvent;
 
       if (includeForPlayer) {
         let agg = playerAgg.get(ev.playerId);
@@ -850,30 +1015,30 @@ export function computeMultiGameAnalytics(
       }
     }
 
-    const pir = pts + reb + ast + stl + blk - ((fga - fgm) + (fta - ftm) + tov);
+    const t = teamBox.totals;
     trendPoints.push({
       gameId: game.id,
       date: game.date,
       title: game.title,
-      pts,
-      oppPts,
-      fgm,
-      fga,
-      fgPct: fga > 0 ? Math.round((fgm / fga) * 100) : 0,
-      fg3m,
-      fg3a,
-      fg3Pct: fg3a > 0 ? Math.round((fg3m / fg3a) * 100) : 0,
-      ftm,
-      fta,
-      ftPct: fta > 0 ? Math.round((ftm / fta) * 100) : 0,
-      reb,
-      ast,
-      tov,
-      stl,
-      blk,
-      pf,
-      fd,
-      pir,
+      pts: t.pts,
+      oppPts: oppBox.totals.pts,
+      fgm: t.fgm,
+      fga: t.fga,
+      fgPct: t.fga > 0 ? Math.round((t.fgm / t.fga) * 100) : 0,
+      fg3m: t.fg3m,
+      fg3a: t.fg3a,
+      fg3Pct: t.fg3a > 0 ? Math.round((t.fg3m / t.fg3a) * 100) : 0,
+      ftm: t.ftm,
+      fta: t.fta,
+      ftPct: t.fta > 0 ? Math.round((t.ftm / t.fta) * 100) : 0,
+      reb: t.reb,
+      ast: t.ast,
+      tov: t.tov,
+      stl: t.stl,
+      blk: t.blk,
+      pf: t.pf,
+      fd: t.fd,
+      pir: t.pir,
     });
   }
 
@@ -910,5 +1075,521 @@ export function computeMultiGameAnalytics(
     })
     .sort((a, b) => b.ppg - a.ppg);
 
-  return { trendPoints, playerAverages, allShotEvents };
+  const teamTotalsList = gameBoxScores.map((g) => g.teamTotals);
+  const oppTotalsList = gameBoxScores.map((g) => g.oppTotals);
+
+  const teamAverages = buildTeamSeasonAverages(teamTotalsList, oppTotalsList, customStats);
+  const opponentAverages = buildTeamSeasonAverages(oppTotalsList, teamTotalsList, customStats);
+
+  return {
+    trendPoints,
+    playerAverages,
+    allShotEvents,
+    opponentShotEvents,
+    gameBoxScores,
+    teamAverages,
+    opponentAverages,
+  };
 }
+
+export interface PlayerGameLogRow {
+  game: Game;
+  side: 'home' | 'away';
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  oppTeamName: string;
+  teamPts: number;
+  oppPts: number;
+  result: 'W' | 'L' | 'T';
+  stats: BoxScoreRow;
+  eventCount: number;
+}
+
+export interface PlayerQuarterSplit {
+  quarter: Quarter;
+  pts: number;
+  fgm: number;
+  fga: number;
+  fg3m: number;
+  fg3a: number;
+  ftm: number;
+  fta: number;
+  reb: number;
+  ast: number;
+  stl: number;
+  blk: number;
+  tov: number;
+  pf: number;
+  fd: number;
+  pir: number;
+}
+
+export interface PlayerProfileSummary {
+  gamesPlayed: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  ptsTotal: number;
+  ppg: number;
+  ptsHigh: number;
+  fgm: number;
+  fga: number;
+  fgPct: number;
+  fg2m: number;
+  fg2a: number;
+  fg2Pct: number;
+  fg3m: number;
+  fg3a: number;
+  fg3Pct: number;
+  ftm: number;
+  fta: number;
+  ftPct: number;
+  efgPct: number;
+  tsPct: number;
+  orebTotal: number;
+  orebPg: number;
+  drebTotal: number;
+  drebPg: number;
+  rebTotal: number;
+  rpg: number;
+  rebHigh: number;
+  astTotal: number;
+  apg: number;
+  astHigh: number;
+  stlTotal: number;
+  spg: number;
+  blkTotal: number;
+  bpg: number;
+  tovTotal: number;
+  tpg: number;
+  pfTotal: number;
+  pfpg: number;
+  fdTotal: number;
+  fdpg: number;
+  pirTotal: number;
+  pirAvg: number;
+  pirHigh: number;
+  customTotals: Record<string, number>;
+  customPg: Record<string, number>;
+}
+
+export interface PlayerProfileAnalytics {
+  summary: PlayerProfileSummary;
+  gameLogs: PlayerGameLogRow[];
+  playerEvents: GameEvent[];
+  playerShotEvents: GameEvent[];
+  quarterSplits: PlayerQuarterSplit[];
+  teamOptions: { id: string; name: string; color: string; gamesCount: number }[];
+}
+
+export function computePlayerProfileAnalytics(
+  playerId: string,
+  games: Game[],
+  eventsByGame: Record<string, GameEvent[]>,
+  playersById: Map<string, Player>,
+  customStats: CustomStat[] = [],
+  teamFilterId = 'all'
+): PlayerProfileAnalytics {
+  const emptyCustom: Record<string, number> = {};
+  for (const cs of customStats) emptyCustom[cs.id] = 0;
+
+  const emptySummary: PlayerProfileSummary = {
+    gamesPlayed: 0,
+    wins: 0,
+    losses: 0,
+    ties: 0,
+    ptsTotal: 0,
+    ppg: 0,
+    ptsHigh: 0,
+    fgm: 0,
+    fga: 0,
+    fgPct: 0,
+    fg2m: 0,
+    fg2a: 0,
+    fg2Pct: 0,
+    fg3m: 0,
+    fg3a: 0,
+    fg3Pct: 0,
+    ftm: 0,
+    fta: 0,
+    ftPct: 0,
+    efgPct: 0,
+    tsPct: 0,
+    orebTotal: 0,
+    orebPg: 0,
+    drebTotal: 0,
+    drebPg: 0,
+    rebTotal: 0,
+    rpg: 0,
+    rebHigh: 0,
+    astTotal: 0,
+    apg: 0,
+    astHigh: 0,
+    stlTotal: 0,
+    spg: 0,
+    blkTotal: 0,
+    bpg: 0,
+    tovTotal: 0,
+    tpg: 0,
+    pfTotal: 0,
+    pfpg: 0,
+    fdTotal: 0,
+    fdpg: 0,
+    pirTotal: 0,
+    pirAvg: 0,
+    pirHigh: 0,
+    customTotals: { ...emptyCustom },
+    customPg: { ...emptyCustom },
+  };
+
+  if (!playerId) {
+    return {
+      summary: emptySummary,
+      gameLogs: [],
+      playerEvents: [],
+      playerShotEvents: [],
+      quarterSplits: [],
+      teamOptions: [],
+    };
+  }
+
+  const player = playersById.get(playerId);
+  const sortedGames = [...games].sort((a, b) => a.date.localeCompare(b.date));
+  const teamOptionMap = new Map<string, { id: string; name: string; color: string; gamesCount: number }>();
+
+  const gameLogs: PlayerGameLogRow[] = [];
+  const playerEvents: GameEvent[] = [];
+  const playerShotEvents: GameEvent[] = [];
+
+  const quartersOrder: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2'];
+  const quarterMap = new Map<Quarter, PlayerQuarterSplit>();
+  for (const q of quartersOrder) {
+    quarterMap.set(q, {
+      quarter: q,
+      pts: 0,
+      fgm: 0,
+      fga: 0,
+      fg3m: 0,
+      fg3a: 0,
+      ftm: 0,
+      fta: 0,
+      reb: 0,
+      ast: 0,
+      stl: 0,
+      blk: 0,
+      tov: 0,
+      pf: 0,
+      fd: 0,
+      pir: 0,
+    });
+  }
+
+  for (const game of sortedGames) {
+    const events = eventsByGame[game.id] || [];
+    const matchingEvents = events.filter(
+      (ev) => ev.playerId === playerId && !ev.isTeamStat
+    );
+    if (matchingEvents.length === 0) continue;
+
+    // Determine which side/team the player played for in this game
+    const homeCount = matchingEvents.filter((ev) => ev.teamSide === 'home').length;
+    const awayCount = matchingEvents.filter((ev) => ev.teamSide === 'away').length;
+    const side: 'home' | 'away' =
+      awayCount > homeCount
+        ? 'away'
+        : homeCount > 0
+        ? 'home'
+        : game.awayPlayerIds.includes(playerId) && !game.homePlayerIds.includes(playerId)
+        ? 'away'
+        : 'home';
+
+    const teamId = side === 'home' ? game.homeTeamId : game.awayTeamId;
+    const teamName = side === 'home' ? game.homeTeamName : game.awayTeamName;
+    const teamColor = side === 'home' ? game.homeTeamColor : game.awayTeamColor;
+    const oppTeamName = side === 'home' ? game.awayTeamName : game.homeTeamName;
+
+    if (teamId) {
+      const existingTeamOpt = teamOptionMap.get(teamId);
+      if (existingTeamOpt) {
+        existingTeamOpt.gamesCount += 1;
+      } else {
+        teamOptionMap.set(teamId, {
+          id: teamId,
+          name: teamName,
+          color: teamColor,
+          gamesCount: 1,
+        });
+      }
+    }
+
+    if (teamFilterId !== 'all' && teamId !== teamFilterId) {
+      continue;
+    }
+
+    const teamBox = computeBoxScore(events, side, playersById, game, customStats);
+    const oppSide: 'home' | 'away' = side === 'home' ? 'away' : 'home';
+    const oppBox = computeBoxScore(events, oppSide, playersById, game, customStats);
+
+    const row =
+      teamBox.rows.find((r) => r.playerId === playerId) ||
+      (() => {
+        const fallback = createEmptyRow(
+          playerId,
+          playerId,
+          player?.name || 'Unbekannt',
+          player?.jerseyNumber || '–',
+          player?.position || '–',
+          false
+        );
+        for (const ev of matchingEvents) applyEventToRow(fallback, ev);
+        return finalizeRow(fallback);
+      })();
+
+    const teamPts = teamBox.totals.pts;
+    const oppPts = oppBox.totals.pts;
+    const result: 'W' | 'L' | 'T' =
+      teamPts > oppPts ? 'W' : teamPts < oppPts ? 'L' : 'T';
+
+    gameLogs.push({
+      game,
+      side,
+      teamId,
+      teamName,
+      teamColor,
+      oppTeamName,
+      teamPts,
+      oppPts,
+      result,
+      stats: row,
+      eventCount: matchingEvents.length,
+    });
+
+    for (const ev of matchingEvents) {
+      playerEvents.push(ev);
+
+      if (
+        (ev.eventType === 'shot_made_2' ||
+          ev.eventType === 'shot_miss_2' ||
+          ev.eventType === 'shot_made_3' ||
+          ev.eventType === 'shot_miss_3') &&
+        ev.shotX >= 0 &&
+        ev.shotY >= 0
+      ) {
+        playerShotEvents.push(ev);
+      }
+
+      const qs = quarterMap.get(ev.quarter);
+      if (qs) {
+        if (ev.eventType === 'shot_made_2') {
+          qs.pts += 2;
+          qs.fgm += 1;
+          qs.fga += 1;
+          qs.pir += 2;
+        } else if (ev.eventType === 'shot_miss_2') {
+          qs.fga += 1;
+          qs.pir -= 1;
+        } else if (ev.eventType === 'shot_made_3') {
+          qs.pts += 3;
+          qs.fgm += 1;
+          qs.fga += 1;
+          qs.fg3m += 1;
+          qs.fg3a += 1;
+          qs.pir += 3;
+        } else if (ev.eventType === 'shot_miss_3') {
+          qs.fga += 1;
+          qs.fg3a += 1;
+          qs.pir -= 1;
+        } else if (ev.eventType === 'ft_made') {
+          qs.pts += 1;
+          qs.ftm += 1;
+          qs.fta += 1;
+          qs.pir += 1;
+        } else if (ev.eventType === 'ft_miss') {
+          qs.fta += 1;
+          qs.pir -= 1;
+        } else if (ev.eventType === 'rebound_off' || ev.eventType === 'rebound_def') {
+          qs.reb += 1;
+          qs.pir += 1;
+        } else if (ev.eventType === 'assist') {
+          qs.ast += 1;
+          qs.pir += 1;
+        } else if (ev.eventType === 'steal') {
+          qs.stl += 1;
+          qs.pir += 1;
+        } else if (ev.eventType === 'block') {
+          qs.blk += 1;
+          qs.pir += 1;
+        } else if (ev.eventType === 'turnover') {
+          qs.tov += 1;
+          qs.pir -= 1;
+        } else if (ev.eventType === 'foul' || ev.eventType === 'foul_offensive') {
+          qs.pf += 1;
+        } else if (ev.eventType === 'foul_drawn') {
+          qs.fd += 1;
+        }
+      }
+    }
+  }
+
+  const gp = gameLogs.length;
+  if (gp === 0) {
+    return {
+      summary: emptySummary,
+      gameLogs: [],
+      playerEvents: [],
+      playerShotEvents: [],
+      quarterSplits: [],
+      teamOptions: Array.from(teamOptionMap.values()),
+    };
+  }
+
+  let wins = 0;
+  let losses = 0;
+  let ties = 0;
+  let ptsTotal = 0;
+  let ptsHigh = 0;
+  let fgm = 0;
+  let fga = 0;
+  let fg2m = 0;
+  let fg2a = 0;
+  let fg3m = 0;
+  let fg3a = 0;
+  let ftm = 0;
+  let fta = 0;
+  let orebTotal = 0;
+  let drebTotal = 0;
+  let rebTotal = 0;
+  let rebHigh = 0;
+  let astTotal = 0;
+  let astHigh = 0;
+  let stlTotal = 0;
+  let blkTotal = 0;
+  let tovTotal = 0;
+  let pfTotal = 0;
+  let fdTotal = 0;
+  let pirTotal = 0;
+  let pirHigh = Number.NEGATIVE_INFINITY;
+  const customTotals: Record<string, number> = { ...emptyCustom };
+
+  for (const log of gameLogs) {
+    if (log.result === 'W') wins += 1;
+    else if (log.result === 'L') losses += 1;
+    else ties += 1;
+
+    const s = log.stats;
+    ptsTotal += s.pts;
+    if (s.pts > ptsHigh) ptsHigh = s.pts;
+    fgm += s.fgm;
+    fga += s.fga;
+    fg2m += s.fg2m;
+    fg2a += s.fg2a;
+    fg3m += s.fg3m;
+    fg3a += s.fg3a;
+    ftm += s.ftm;
+    fta += s.fta;
+    orebTotal += s.oreb;
+    drebTotal += s.dreb;
+    rebTotal += s.reb;
+    if (s.reb > rebHigh) rebHigh = s.reb;
+    astTotal += s.ast;
+    if (s.ast > astHigh) astHigh = s.ast;
+    stlTotal += s.stl;
+    blkTotal += s.blk;
+    tovTotal += s.tov;
+    pfTotal += s.pf;
+    fdTotal += s.fd;
+    pirTotal += s.pir;
+    if (s.pir > pirHigh) pirHigh = s.pir;
+
+    for (const [csId, count] of Object.entries(s.customCounts)) {
+      customTotals[csId] = (customTotals[csId] || 0) + count;
+    }
+  }
+
+  const avg1 = (v: number) => Number((v / gp).toFixed(1));
+  const customPg: Record<string, number> = {};
+  for (const [csId, total] of Object.entries(customTotals)) {
+    customPg[csId] = avg1(total);
+  }
+
+  const tsDenom = 2 * (fga + 0.44 * fta);
+  const summary: PlayerProfileSummary = {
+    gamesPlayed: gp,
+    wins,
+    losses,
+    ties,
+    ptsTotal,
+    ppg: avg1(ptsTotal),
+    ptsHigh,
+    fgm,
+    fga,
+    fgPct: fga > 0 ? Math.round((fgm / fga) * 100) : 0,
+    fg2m,
+    fg2a,
+    fg2Pct: fg2a > 0 ? Math.round((fg2m / fg2a) * 100) : 0,
+    fg3m,
+    fg3a,
+    fg3Pct: fg3a > 0 ? Math.round((fg3m / fg3a) * 100) : 0,
+    ftm,
+    fta,
+    ftPct: fta > 0 ? Math.round((ftm / fta) * 100) : 0,
+    efgPct: fga > 0 ? Math.round(((fgm + 0.5 * fg3m) / fga) * 100) : 0,
+    tsPct: tsDenom > 0 ? Math.round((ptsTotal / tsDenom) * 100) : 0,
+    orebTotal,
+    orebPg: avg1(orebTotal),
+    drebTotal,
+    drebPg: avg1(drebTotal),
+    rebTotal,
+    rpg: avg1(rebTotal),
+    rebHigh,
+    astTotal,
+    apg: avg1(astTotal),
+    astHigh,
+    stlTotal,
+    spg: avg1(stlTotal),
+    blkTotal,
+    bpg: avg1(blkTotal),
+    tovTotal,
+    tpg: avg1(tovTotal),
+    pfTotal,
+    pfpg: avg1(pfTotal),
+    fdTotal,
+    fdpg: avg1(fdTotal),
+    pirTotal,
+    pirAvg: avg1(pirTotal),
+    pirHigh: pirHigh === Number.NEGATIVE_INFINITY ? 0 : pirHigh,
+    customTotals,
+    customPg,
+  };
+
+  const quarterSplits = quartersOrder
+    .map((q) => quarterMap.get(q)!)
+    .filter(
+      (qs) =>
+        qs.pts > 0 ||
+        qs.fga > 0 ||
+        qs.fta > 0 ||
+        qs.reb > 0 ||
+        qs.ast > 0 ||
+        qs.stl > 0 ||
+        qs.blk > 0 ||
+        qs.tov > 0 ||
+        qs.pf > 0 ||
+        qs.fd > 0 ||
+        qs.quarter === 'Q1' ||
+        qs.quarter === 'Q2' ||
+        qs.quarter === 'Q3' ||
+        qs.quarter === 'Q4'
+    );
+
+  return {
+    summary,
+    gameLogs,
+    playerEvents,
+    playerShotEvents,
+    quarterSplits,
+    teamOptions: Array.from(teamOptionMap.values()),
+  };
+}
+

@@ -1,0 +1,1615 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ExternalLink,
+  Play,
+  Users,
+} from 'lucide-react';
+import type {
+  CustomStat,
+  EventType,
+  Game,
+  GameEvent,
+  Player,
+  ShotClassification,
+  Team,
+} from '../types/basketball';
+import {
+  computePlayerProfileAnalytics,
+  computePlaybookStats,
+  computeShotClassificationStats,
+  formatPct,
+  type PlayStatsRow,
+} from '../lib/stats';
+import { ShotChart } from './ShotChart';
+import { PlaybookStatsPanel } from './PlaybookStatsPanel';
+import { SeasonClipModal, type SeasonClipItem } from './SeasonClipModal';
+
+interface PlayerProfilePageProps {
+  players: Player[];
+  teams: Team[];
+  games: Game[];
+  eventsByGame: Record<string, GameEvent[]>;
+  loadingAllEvents: boolean;
+  playersById: Map<string, Player>;
+  customStats: CustomStat[];
+  shotClassifications: ShotClassification[];
+  defaultPreRollSec?: number;
+  selectedPlayerId: string;
+  onSelectPlayerId: (id: string) => void;
+  teamFilter: string;
+  onTeamFilterChange: (teamId: string) => void;
+  onBack?: () => void;
+  backLabel?: string;
+  onOpenRoster?: () => void;
+  onOpenGame: (
+    gameId: string,
+    focus?: { timestampSec?: number; eventId?: string }
+  ) => void;
+}
+
+type PlayerTrendMetric = 'pts' | 'pir' | 'fgPct' | 'fg3Pct' | 'reb' | 'ast' | 'tov';
+
+const TREND_OPTIONS: { key: PlayerTrendMetric; label: string; unit: string }[] = [
+  { key: 'pts', label: 'Punkte (PTS)', unit: 'PTS' },
+  { key: 'pir', label: 'Effizienz (EFF)', unit: 'EFF' },
+  { key: 'fgPct', label: 'Feldwurfquote (FG%)', unit: '%' },
+  { key: 'fg3Pct', label: 'Dreierquote (3P%)', unit: '%' },
+  { key: 'reb', label: 'Rebounds (REB)', unit: 'REB' },
+  { key: 'ast', label: 'Assists (AST)', unit: 'AST' },
+  { key: 'tov', label: 'Turnovers (TOV)', unit: 'TOV' },
+];
+
+export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
+  players,
+  teams,
+  games,
+  eventsByGame,
+  loadingAllEvents,
+  playersById,
+  customStats,
+  shotClassifications,
+  defaultPreRollSec = 10,
+  selectedPlayerId,
+  onSelectPlayerId,
+  teamFilter,
+  onTeamFilterChange,
+  onBack,
+  backLabel,
+  onOpenRoster,
+  onOpenGame,
+}) => {
+  const [metric, setMetric] = useState<PlayerTrendMetric>('pts');
+  const [selectedPlayFilter, setSelectedPlayFilter] = useState<string>('');
+  const [selectedClassFilters, setSelectedClassFilters] = useState<string[]>([]);
+  const [clipModal, setClipModal] = useState<{
+    title: string;
+    subtitle?: string;
+    clips: SeasonClipItem[];
+    initialIndex: number;
+  } | null>(null);
+
+  const defaultPlayerId = useMemo(() => {
+    const withEvents = players.find((p) =>
+      games.some((g) =>
+        (eventsByGame[g.id] || []).some(
+          (ev) => ev.playerId === p.id && !ev.isTeamStat
+        )
+      )
+    );
+    return withEvents?.id || players[0]?.id || '';
+  }, [players, games, eventsByGame]);
+
+  useEffect(() => {
+    if (!selectedPlayerId || !players.some((p) => p.id === selectedPlayerId)) {
+      if (defaultPlayerId) {
+        onSelectPlayerId(defaultPlayerId);
+      }
+    }
+  }, [selectedPlayerId, players, defaultPlayerId, onSelectPlayerId]);
+
+  useEffect(() => {
+    setSelectedPlayFilter('');
+    setSelectedClassFilters([]);
+  }, [selectedPlayerId, teamFilter]);
+
+  const player = useMemo(
+    () => playersById.get(selectedPlayerId) || null,
+    [playersById, selectedPlayerId]
+  );
+
+  const assignedTeams = useMemo(
+    () => teams.filter((t) => t.playerIds.includes(selectedPlayerId)),
+    [teams, selectedPlayerId]
+  );
+
+  const gamesById = useMemo(() => {
+    const map = new Map<string, Game>();
+    for (const g of games) map.set(g.id, g);
+    return map;
+  }, [games]);
+
+  const {
+    summary,
+    gameLogs,
+    playerEvents,
+    playerShotEvents,
+    quarterSplits,
+    teamOptions,
+  } = useMemo(
+    () =>
+      computePlayerProfileAnalytics(
+        selectedPlayerId,
+        games,
+        eventsByGame,
+        playersById,
+        customStats,
+        teamFilter
+      ),
+    [selectedPlayerId, games, eventsByGame, playersById, customStats, teamFilter]
+  );
+
+  useEffect(() => {
+    if (
+      teamFilter !== 'all' &&
+      teamOptions.length > 0 &&
+      !teamOptions.some((t) => t.id === teamFilter)
+    ) {
+      onTeamFilterChange('all');
+    }
+  }, [teamFilter, teamOptions, onTeamFilterChange]);
+
+  const availablePlayTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of playerEvents) {
+      for (const t of ev.tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'de'));
+  }, [playerEvents]);
+
+  const allPlayerShotsForSplit = useMemo(() => {
+    return playerEvents.filter((ev) => {
+      const isShot =
+        ev.eventType === 'shot_made_2' ||
+        ev.eventType === 'shot_miss_2' ||
+        ev.eventType === 'shot_made_3' ||
+        ev.eventType === 'shot_miss_3';
+      if (!isShot) return false;
+      if (selectedPlayFilter && !ev.tags.includes(selectedPlayFilter)) return false;
+      return true;
+    });
+  }, [playerEvents, selectedPlayFilter]);
+
+  const classificationBreakdown = useMemo(
+    () => computeShotClassificationStats(allPlayerShotsForSplit),
+    [allPlayerShotsForSplit]
+  );
+
+  const classificationMetaByLabel = useMemo(() => {
+    const map = new Map<string, ShotClassification>();
+    for (const sc of shotClassifications) map.set(sc.label, sc);
+    return map;
+  }, [shotClassifications]);
+
+  const availableClassFilterLabels = useMemo(() => {
+    const map = new Map<string, { label: string; color: string }>();
+    for (const sc of shotClassifications) {
+      map.set(sc.label, { label: sc.label, color: sc.color });
+    }
+    for (const row of classificationBreakdown) {
+      if (!map.has(row.label)) {
+        map.set(row.label, { label: row.label, color: '#38bdf8' });
+      }
+    }
+    return Array.from(map.values());
+  }, [shotClassifications, classificationBreakdown]);
+
+  const filteredShotEvents = useMemo(() => {
+    return playerShotEvents.filter((ev) => {
+      if (selectedPlayFilter && !ev.tags.includes(selectedPlayFilter)) return false;
+      if (selectedClassFilters.length > 0) {
+        const classes = ev.shotClassifications || [];
+        if (!selectedClassFilters.every((c) => classes.includes(c))) return false;
+      }
+      return true;
+    });
+  }, [playerShotEvents, selectedPlayFilter, selectedClassFilters]);
+
+  const playbookStats = useMemo(
+    () => computePlaybookStats(playerEvents),
+    [playerEvents]
+  );
+
+  const turnoverBreakdown = useMemo(() => {
+    const turnovers = playerEvents.filter((ev) => ev.eventType === 'turnover');
+    const total = turnovers.length;
+    const map = new Map<string, { reason: string; events: GameEvent[] }>();
+    for (const ev of turnovers) {
+      const reason = ev.turnoverReason?.trim() || 'Ohne Grund';
+      const entry = map.get(reason) || { reason, events: [] };
+      entry.events.push(ev);
+      map.set(reason, entry);
+    }
+    const rows = Array.from(map.values())
+      .map((item) => ({
+        reason: item.reason,
+        count: item.events.length,
+        sharePct: total > 0 ? Math.round((item.events.length / total) * 100) : 0,
+        events: item.events,
+      }))
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        if (a.reason === 'Ohne Grund') return 1;
+        if (b.reason === 'Ohne Grund') return -1;
+        return a.reason.localeCompare(b.reason, 'de');
+      });
+    return { total, rows };
+  }, [playerEvents]);
+
+  const openClipsForEvents = useCallback(
+    (
+      title: string,
+      subtitle: string | undefined,
+      sourceEvents: GameEvent[],
+      initialEventId?: string
+    ) => {
+      const items: SeasonClipItem[] = [];
+      for (const ev of sourceEvents) {
+        const g = gamesById.get(ev.gameId);
+        if (!g || !g.youtubeVideoId) continue;
+        items.push({ game: g, event: ev });
+      }
+      if (items.length === 0) return;
+      items.sort(
+        (a, b) =>
+          b.game.date.localeCompare(a.game.date) ||
+          a.event.timestampSec - b.event.timestampSec
+      );
+      const idx = initialEventId
+        ? Math.max(
+            0,
+            items.findIndex((c) => c.event.id === initialEventId)
+          )
+        : 0;
+      setClipModal({
+        title,
+        subtitle,
+        clips: items,
+        initialIndex: idx,
+      });
+    },
+    [gamesById]
+  );
+
+  const handleOpenShotClip = useCallback(
+    (ev: GameEvent) => {
+      openClipsForEvents(
+        `${player ? `#${player.jerseyNumber || '–'} ${player.name}` : 'Spieler'} – Shot Chart`,
+        `${filteredShotEvents.length} gefilterte Würfe`,
+        filteredShotEvents,
+        ev.id
+      );
+    },
+    [player, filteredShotEvents, openClipsForEvents]
+  );
+
+  const handleSelectPlay = (row: PlayStatsRow) => {
+    setSelectedPlayFilter((prev) => (prev === row.playName ? '' : row.playName));
+  };
+
+  const handleOpenPlayClips = (row: PlayStatsRow) => {
+    const matching = playerEvents.filter((ev) => ev.tags.includes(row.playName));
+    openClipsForEvents(
+      `${player?.name || 'Spieler'} · Spielzug: ${row.playName}`,
+      `${matching.length} Aktionen`,
+      matching
+    );
+  };
+
+  const toggleClassFilter = (label: string) => {
+    setSelectedClassFilters((prev) =>
+      prev.includes(label) ? prev.filter((c) => c !== label) : [...prev, label]
+    );
+  };
+
+  const openGamePlayerClips = useCallback(
+    (game: Game, eventTypes?: EventType[]) => {
+      const matching = playerEvents.filter((ev) => {
+        if (ev.gameId !== game.id) return false;
+        if (eventTypes && eventTypes.length > 0 && !eventTypes.includes(ev.eventType)) {
+          return false;
+        }
+        return true;
+      });
+      if (matching.length === 0) return;
+      const actorTitle = player
+        ? `#${player.jerseyNumber || '–'} ${player.name}`
+        : 'Spieler';
+      openClipsForEvents(
+        `${actorTitle} · ${game.title}`,
+        `${matching.length} Aktionen am ${game.date}`,
+        matching
+      );
+    },
+    [playerEvents, player, openClipsForEvents]
+  );
+
+  const trendSeries = useMemo(() => {
+    return gameLogs.map((log) => {
+      const s = log.stats;
+      const fgPct = s.fga > 0 ? Math.round((s.fgm / s.fga) * 100) : 0;
+      const fg3Pct = s.fg3a > 0 ? Math.round((s.fg3m / s.fg3a) * 100) : 0;
+      return {
+        gameId: log.game.id,
+        date: log.game.date,
+        oppTeamName: log.oppTeamName,
+        pts: s.pts,
+        pir: s.pir,
+        fgPct,
+        fg3Pct,
+        reb: s.reb,
+        ast: s.ast,
+        tov: s.tov,
+      };
+    });
+  }, [gameLogs]);
+
+  const chartGeom = useMemo(() => {
+    const w = 720;
+    const h = 230;
+    const padL = 42;
+    const padR = 20;
+    const padT = 22;
+    const padB = 34;
+
+    const vals = trendSeries.map((p) => p[metric]);
+    const isPct = metric === 'fgPct' || metric === 'fg3Pct';
+    const rawMin = vals.length > 0 ? Math.min(...vals) : 0;
+    const minVal = isPct ? 0 : Math.min(0, Math.floor(rawMin * 1.1));
+    const rawMax = Math.max(...vals, isPct ? 100 : 10);
+    const maxVal = isPct ? 100 : Math.max(minVal + 5, Math.ceil(rawMax * 1.15));
+    const span = Math.max(1, maxVal - minVal);
+
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const yForVal = (v: number) => padT + plotH - ((v - minVal) / span) * plotH;
+
+    const points = trendSeries.map((tp, idx) => {
+      const x =
+        trendSeries.length === 1
+          ? padL + plotW / 2
+          : padL + (idx / (trendSeries.length - 1)) * plotW;
+      const val = tp[metric];
+      const y = yForVal(val);
+      return { x, y, tp, val };
+    });
+
+    const linePath = points
+      .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+      .join(' ');
+    const baseY = yForVal(0);
+    const areaPath =
+      points.length > 1
+        ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${points[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
+        : '';
+
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
+      y: padT + plotH * (1 - frac),
+      val: Math.round(minVal + span * frac),
+    }));
+
+    return {
+      w,
+      h,
+      padL,
+      padR,
+      padT,
+      padB,
+      plotH,
+      minVal,
+      maxVal,
+      baseY,
+      ticks,
+      points,
+      linePath,
+      areaPath,
+    };
+  }, [trendSeries, metric]);
+
+  const orderedGameLogs = useMemo(() => [...gameLogs].reverse(), [gameLogs]);
+  const activeMetricMeta = TREND_OPTIONS.find((m) => m.key === metric)!;
+  const visibleCustomStats = customStats.filter((c) => c.includeInBoxScore);
+
+  if (players.length === 0) {
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center space-y-4 max-w-xl mx-auto mt-8">
+        <Users className="w-8 h-8 text-orange-400 mx-auto" />
+        <div className="space-y-1">
+          <h1 className="text-lg font-semibold font-display text-slate-100">
+            Noch keine Spieler vorhanden
+          </h1>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Lege unter „Teams &amp; Kader“ zuerst Spieler an und erfasse Aktionen in deinen Spielen, um gezielte Spielerstatistiken auszuwerten.
+          </p>
+        </div>
+        {onOpenRoster && (
+          <button
+            type="button"
+            onClick={onOpenRoster}
+            className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+          >
+            Zu Teams &amp; Kader
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Player Switcher */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1.5 min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-100 transition-colors mb-1 whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{backLabel || 'Zurück'}</span>
+            </button>
+          )}
+
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            {player?.jerseyNumber && (
+              <span className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-orange-400">
+                #{player.jerseyNumber}
+              </span>
+            )}
+            <h1 className="text-2xl sm:text-3xl font-bold font-display text-slate-100 leading-tight [text-wrap:balance]">
+              {player?.name || 'Spielerseite'}
+            </h1>
+          </div>
+
+          {player && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
+              <span>Position: {player.position || '–'}</span>
+              {player.heightCm > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{player.heightCm} cm</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>
+                {assignedTeams.length > 0
+                  ? assignedTeams.map((t) => t.name).join(', ')
+                  : 'Kein Team zugewiesen'}
+              </span>
+              {!player.isActive && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-400">Inaktiv</span>
+                </>
+              )}
+            </div>
+          )}
+
+          {player?.notes && (
+            <p className="text-xs text-slate-400 max-w-2xl">{player.notes}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {loadingAllEvents && (
+            <span className="text-xs text-slate-400">Lade Spieldaten...</span>
+          )}
+
+          <select
+            aria-label="Spieler auswählen"
+            value={selectedPlayerId}
+            onChange={(e) => {
+              onSelectPlayerId(e.target.value);
+              onTeamFilterChange('all');
+            }}
+            className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+          >
+            {players.map((p) => (
+              <option key={p.id} value={p.id}>
+                #{p.jerseyNumber || '–'} {p.name}
+                {p.position ? ` (${p.position})` : ''}
+              </option>
+            ))}
+          </select>
+
+          {teamOptions.length > 1 && (
+            <select
+              aria-label="Team filtern"
+              value={teamFilter}
+              onChange={(e) => onTeamFilterChange(e.target.value)}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+            >
+              <option value="all">Alle Teams</option>
+              {teamOptions.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.gamesCount})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {playerEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                openClipsForEvents(
+                  `${player ? `#${player.jerseyNumber || '–'} ${player.name}` : 'Spieler'} – Alle Clips`,
+                  `${playerEvents.length} Aktionen in ${summary.gamesPlayed} ${summary.gamesPlayed === 1 ? 'Spiel' : 'Spielen'}`,
+                  playerEvents
+                )
+              }
+              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Alle Clips ({playerEvents.length})</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {[
+          {
+            label: 'Spiele',
+            value: String(summary.gamesPlayed),
+            sub:
+              summary.gamesPlayed > 0
+                ? `Bilanz: ${summary.wins}-${summary.losses}${
+                    summary.ties > 0 ? `-${summary.ties}` : ''
+                  }`
+                : 'Noch keine Einsätze',
+          },
+          {
+            label: 'Ø Punkte',
+            value: summary.ppg.toFixed(1),
+            sub: `Gesamt: ${summary.ptsTotal} · Best: ${summary.ptsHigh}`,
+          },
+          {
+            label: 'Quoten (FG/3P/FT)',
+            value: formatPct(summary.fgm, summary.fga),
+            sub: `3P: ${formatPct(summary.fg3m, summary.fg3a)} · FT: ${formatPct(
+              summary.ftm,
+              summary.fta
+            )}`,
+          },
+          {
+            label: 'Ø Rebounds',
+            value: summary.rpg.toFixed(1),
+            sub: `OR: ${summary.orebPg.toFixed(1)} · DR: ${summary.drebPg.toFixed(1)}`,
+          },
+          {
+            label: 'Ø Assists / TOV',
+            value: summary.apg.toFixed(1),
+            sub: `TOV: ${summary.tpg.toFixed(1)} · STL: ${summary.spg.toFixed(1)}`,
+          },
+          {
+            label: 'Ø Effizienz (EFF)',
+            value: summary.pirAvg.toFixed(1),
+            sub: `Best: ${summary.pirHigh} · TS%: ${
+              summary.fga + summary.fta > 0 ? `${summary.tsPct}%` : '–'
+            }`,
+          },
+        ].map((item) => (
+          <div
+            key={item.label}
+            className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3"
+          >
+            <div className="text-xs text-slate-400">{item.label}</div>
+            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-100">
+              {item.value}
+            </div>
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+              {item.sub}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {summary.gamesPlayed === 0 ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center space-y-2">
+          <h2 className="text-sm font-semibold font-display text-slate-200">
+            Für {player?.name || 'diesen Spieler'} wurden noch keine Spielaktionen erfasst
+          </h2>
+          <p className="text-xs text-slate-400 max-w-lg mx-auto">
+            Öffne ein Spiel in der Video-Analyse und weise Würfe, Rebounds, Assists oder eigene Statistiken diesem Spieler zu. Alle Auswertungen erscheinen hier automatisch.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Trend Chart + Player Shot Chart */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <div className="xl:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold font-display text-slate-100">
+                  Formkurve nach Spieltag
+                </h2>
+                <div className="flex flex-wrap gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                  {TREND_OPTIONS.map((m) => (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => setMetric(m.key)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        metric === m.key
+                          ? 'bg-orange-500 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {m.unit}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="w-full overflow-x-auto">
+                <svg
+                  viewBox={`0 0 ${chartGeom.w} ${chartGeom.h}`}
+                  className="w-full h-auto min-w-[460px]"
+                  role="img"
+                  aria-label="Spieler Formkurve"
+                >
+                  <defs>
+                    <linearGradient id="playerTrendGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#f97316" stopOpacity="0.32" />
+                      <stop offset="100%" stopColor="#f97316" stopOpacity="0.0" />
+                    </linearGradient>
+                  </defs>
+
+                  {chartGeom.ticks.map((tick, idx) => (
+                    <g key={idx}>
+                      <line
+                        x1={chartGeom.padL}
+                        y1={tick.y}
+                        x2={chartGeom.w - chartGeom.padR}
+                        y2={tick.y}
+                        stroke="#1e293b"
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={chartGeom.padL - 8}
+                        y={tick.y + 3}
+                        textAnchor="end"
+                        fill="#64748b"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {tick.val}
+                      </text>
+                    </g>
+                  ))}
+
+                  {chartGeom.minVal < 0 && (
+                    <line
+                      x1={chartGeom.padL}
+                      y1={chartGeom.baseY}
+                      x2={chartGeom.w - chartGeom.padR}
+                      y2={chartGeom.baseY}
+                      stroke="#475569"
+                      strokeWidth="1"
+                    />
+                  )}
+
+                  {chartGeom.areaPath && (
+                    <path d={chartGeom.areaPath} fill="url(#playerTrendGrad)" />
+                  )}
+                  {chartGeom.linePath && (
+                    <path
+                      d={chartGeom.linePath}
+                      fill="none"
+                      stroke="#f97316"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+
+                  {chartGeom.points.map((pt) => (
+                    <g
+                      key={pt.tp.gameId}
+                      onClick={() => onOpenGame(pt.tp.gameId)}
+                      className="cursor-pointer group"
+                    >
+                      <title>{`${pt.tp.date} vs. ${pt.tp.oppTeamName}: ${pt.val}${
+                        activeMetricMeta.unit === '%' ? '%' : ` ${activeMetricMeta.unit}`
+                      }`}</title>
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="5"
+                        fill="#0f172a"
+                        stroke="#f97316"
+                        strokeWidth="2.5"
+                      />
+                      <text
+                        x={pt.x}
+                        y={pt.y - 10}
+                        textAnchor="middle"
+                        fill="#f8fafc"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight="600"
+                      >
+                        {pt.val}
+                        {activeMetricMeta.unit === '%' ? '%' : ''}
+                      </text>
+                      <text
+                        x={pt.x}
+                        y={chartGeom.h - 10}
+                        textAnchor="middle"
+                        fill="#94a3b8"
+                        fontSize="9.5"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {pt.tp.date.slice(5)}
+                      </text>
+                    </g>
+                  ))}
+                </svg>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Klick auf einen Datenpunkt öffnet das jeweilige Spiel in der Video-Analyse.
+              </p>
+            </div>
+
+            {/* Player Shot Chart */}
+            <div className="xl:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold font-display text-slate-100">
+                  Spieler Shot Chart ({filteredShotEvents.length} Würfe)
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {availablePlayTags.length > 0 && (
+                    <select
+                      value={selectedPlayFilter}
+                      onChange={(e) => setSelectedPlayFilter(e.target.value)}
+                      className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-orange-500"
+                    >
+                      <option value="">Alle Spielzüge</option>
+                      {availablePlayTags.map((tag) => (
+                        <option key={tag} value={tag}>
+                          {tag}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {filteredShotEvents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openClipsForEvents(
+                          `${player ? `#${player.jerseyNumber || '–'} ${player.name}` : 'Spieler'} – Würfe`,
+                          `${filteredShotEvents.length} gefilterte Würfe`,
+                          filteredShotEvents
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>Clips ({filteredShotEvents.length})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {availableClassFilterLabels.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {availableClassFilterLabels.map((sc) => {
+                    const active = selectedClassFilters.includes(sc.label);
+                    return (
+                      <button
+                        key={sc.label}
+                        type="button"
+                        onClick={() => toggleClassFilter(sc.label)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] border inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-medium'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: sc.color }}
+                        />
+                        <span>{sc.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <ShotChart
+                events={filteredShotEvents}
+                playersById={playersById}
+                homeColor="#f97316"
+                awayColor="#38bdf8"
+                onSelectShotEvent={handleOpenShotClip}
+              />
+              {filteredShotEvents.length > 0 && (
+                <p className="text-[11px] text-slate-500">
+                  Klick auf einen Wurfmarker oder auf „Clips“ öffnet die Videoszene direkt.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Shooting Splits + Quarter Splits */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Shooting Profile */}
+            <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold font-display text-slate-100">
+                  Wurf-Profil &amp; Effizienz
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-slate-400">
+                  eFG%: {summary.fga > 0 ? `${summary.efgPct}%` : '–'} · TS%:{' '}
+                  {summary.fga + summary.fta > 0 ? `${summary.tsPct}%` : '–'}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                      <th className="py-2.5 px-3">Kategorie</th>
+                      <th className="py-2.5 px-3 text-right font-mono">Treffer / Versuche</th>
+                      <th className="py-2.5 px-3 text-right font-mono">Quote</th>
+                      <th className="py-2.5 px-3 text-right font-mono">Punkte</th>
+                      <th className="py-2.5 px-3 text-right">Clips</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-xs">
+                    {[
+                      {
+                        label: '2-Punkte-Würfe (2PT)',
+                        made: summary.fg2m,
+                        att: summary.fg2a,
+                        pts: summary.fg2m * 2,
+                        types: ['shot_made_2', 'shot_miss_2'] as EventType[],
+                      },
+                      {
+                        label: '3-Punkte-Würfe (3PT)',
+                        made: summary.fg3m,
+                        att: summary.fg3a,
+                        pts: summary.fg3m * 3,
+                        types: ['shot_made_3', 'shot_miss_3'] as EventType[],
+                      },
+                      {
+                        label: 'Feldwürfe gesamt (FG)',
+                        made: summary.fgm,
+                        att: summary.fga,
+                        pts: summary.fg2m * 2 + summary.fg3m * 3,
+                        types: [
+                          'shot_made_2',
+                          'shot_miss_2',
+                          'shot_made_3',
+                          'shot_miss_3',
+                        ] as EventType[],
+                      },
+                      {
+                        label: 'Freiwürfe (FT)',
+                        made: summary.ftm,
+                        att: summary.fta,
+                        pts: summary.ftm,
+                        types: ['ft_made', 'ft_miss'] as EventType[],
+                      },
+                    ].map((row) => {
+                      const pct = row.att > 0 ? Math.round((row.made / row.att) * 100) : 0;
+                      const matchingClips = playerEvents.filter((ev) =>
+                        row.types.includes(ev.eventType)
+                      );
+                      return (
+                        <tr key={row.label} className="hover:bg-slate-800/35">
+                          <td className="py-2.5 px-3 font-medium text-slate-100 whitespace-nowrap">
+                            {row.label}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                            {row.made}/{row.att}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            <div className="inline-flex items-center gap-2 justify-end">
+                              <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-orange-500"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <span className="font-semibold text-orange-400 w-9 text-right">
+                                {formatPct(row.made, row.att)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
+                            {row.pts}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              disabled={matchingClips.length === 0}
+                              onClick={() =>
+                                openClipsForEvents(
+                                  `${player?.name || 'Spieler'} · ${row.label}`,
+                                  `${matchingClips.length} Aktionen`,
+                                  matchingClips
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap disabled:opacity-40"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Clips</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Quarter Splits */}
+            <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold font-display text-slate-100">
+                  Verteilung nach Vierteln
+                </h2>
+                <span className="text-xs text-slate-400">Summen über alle Spiele</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                      <th className="py-2.5 px-3 font-mono">Viertel</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">FG</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">3P</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
+                      <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-xs font-mono tabular-nums">
+                    {quarterSplits.map((qs) => (
+                      <tr key={qs.quarter} className="hover:bg-slate-800/35">
+                        <td className="py-2.5 px-3 font-semibold text-slate-200">
+                          {qs.quarter}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-bold text-orange-400">
+                          {qs.pts}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {qs.fgm}-{qs.fga}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(qs.fgm, qs.fga)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {qs.fg3m}-{qs.fg3a}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {qs.reb}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {qs.ast}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-rose-300">
+                          {qs.tov}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-medium text-emerald-400">
+                          {qs.pir}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Playbook Evaluation for Player */}
+          {playbookStats.length > 0 && (
+            <PlaybookStatsPanel
+              events={playerEvents}
+              title={`Spielzüge von ${player?.name || 'Spieler'}`}
+              subtitle="Klicke auf einen Spielzug, um den Spieler Shot Chart zu filtern, oder auf „Clips“, um die Szenen direkt abzuspielen."
+              selectedPlayFilter={selectedPlayFilter}
+              onSelectPlay={handleSelectPlay}
+              onOpenPlayClips={handleOpenPlayClips}
+            />
+          )}
+
+          {/* Shot Classification Breakdown + Turnover Breakdown */}
+          {(classificationBreakdown.length > 0 || turnoverBreakdown.total > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {classificationBreakdown.length > 0 && (
+                <div
+                  className={`${
+                    turnoverBreakdown.total > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
+                  } bg-slate-900 border border-slate-800 rounded-xl overflow-hidden`}
+                >
+                  <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold font-display text-slate-100">
+                      Wurf-Analyse nach Klassifizierung
+                    </h2>
+                    <span className="text-xs text-slate-400">
+                      Trefferquoten je Wurf-Merkmal
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                          <th className="py-2.5 px-3">Merkmal</th>
+                          <th className="py-2.5 px-3 text-right font-mono">FG</th>
+                          <th className="py-2.5 px-3 text-right font-mono">FG%</th>
+                          <th className="py-2.5 px-3 text-right font-mono">2PT</th>
+                          <th className="py-2.5 px-3 text-right font-mono">3PT</th>
+                          <th className="py-2.5 px-3 text-right font-mono">PTS</th>
+                          <th className="py-2.5 px-3 text-right">Clips</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 text-xs">
+                        {classificationBreakdown.map((row) => {
+                          const meta = classificationMetaByLabel.get(row.label);
+                          const pct =
+                            row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
+                          return (
+                            <tr key={row.label} className="hover:bg-slate-800/35">
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span className="inline-flex items-center gap-2 font-medium text-slate-100">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{
+                                      backgroundColor: meta?.color || '#38bdf8',
+                                    }}
+                                  />
+                                  {row.label}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
+                                {row.fgm}/{row.fga}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                <div className="inline-flex items-center gap-2 justify-end">
+                                  <div className="w-14 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                    <div
+                                      className="h-full bg-orange-500"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                  <span className="font-semibold text-orange-400 w-9 text-right">
+                                    {formatPct(row.fgm, row.fga)}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {row.fg2a > 0
+                                  ? `${row.fg2m}/${row.fg2a} (${formatPct(row.fg2m, row.fg2a)})`
+                                  : '–'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {row.fg3a > 0
+                                  ? `${row.fg3m}/${row.fg3a} (${formatPct(row.fg3m, row.fg3a)})`
+                                  : '–'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
+                                {row.pts}
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const matching = allPlayerShotsForSplit.filter(
+                                      (ev) =>
+                                        (ev.shotClassifications || []).includes(
+                                          row.label
+                                        )
+                                    );
+                                    openClipsForEvents(
+                                      `${player?.name || 'Spieler'} · ${row.label}`,
+                                      `${matching.length} Würfe`,
+                                      matching
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
+                                >
+                                  <Play className="w-3 h-3 fill-current" />
+                                  <span>Clips</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {turnoverBreakdown.total > 0 && (
+                <div
+                  className={`${
+                    classificationBreakdown.length > 0
+                      ? 'lg:col-span-5'
+                      : 'lg:col-span-12'
+                  } bg-slate-900 border border-slate-800 rounded-xl overflow-hidden`}
+                >
+                  <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold font-display text-slate-100">
+                      Turnovers nach Grund ({turnoverBreakdown.total})
+                    </h2>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                          <th className="py-2.5 px-3">Grund</th>
+                          <th className="py-2.5 px-3 text-right font-mono">Anzahl</th>
+                          <th className="py-2.5 px-3 text-right font-mono">Anteil</th>
+                          <th className="py-2.5 px-3 text-right">Clips</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 text-xs">
+                        {turnoverBreakdown.rows.map((row) => (
+                          <tr key={row.reason} className="hover:bg-slate-800/35">
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span
+                                className={`font-medium ${
+                                  row.reason === 'Ohne Grund'
+                                    ? 'text-slate-400'
+                                    : 'text-slate-100'
+                                }`}
+                              >
+                                {row.reason}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-rose-300">
+                              {row.count}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                              {row.sharePct}%
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openClipsForEvents(
+                                    `${player?.name || 'Spieler'} · Turnover: ${row.reason}`,
+                                    `${row.count} Turnovers`,
+                                    row.events
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
+                              >
+                                <Play className="w-3 h-3 fill-current" />
+                                <span>Clips</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Game-by-Game Box Score Log */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold font-display text-slate-100">
+                  Spiel-für-Spiel Statistiken ({orderedGameLogs.length})
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Einzelwerte je Partie. Klick auf Wurf-, Rebound-, Assist- oder Foul-Werte spielt die zugehörigen Szenen ab.
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                    <th className="py-2.5 px-3 sticky left-0 bg-slate-950/90 whitespace-nowrap">
+                      Datum / Spiel
+                    </th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">Ergebnis</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">FG</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">3P</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">FT</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">OR</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">DR</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">STL</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">BLK</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">PF</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">FD</th>
+                    <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
+                    {visibleCustomStats.map((cs) => (
+                      <th
+                        key={cs.id}
+                        title={cs.label}
+                        className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
+                      >
+                        {cs.code}
+                      </th>
+                    ))}
+                    <th className="py-2.5 px-3 text-right">Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-xs">
+                  {orderedGameLogs.map((log) => {
+                    const r = log.stats;
+                    return (
+                      <tr key={log.game.id} className="hover:bg-slate-800/35">
+                        <td className="py-2.5 px-3 sticky left-0 bg-slate-900 whitespace-nowrap">
+                          <div className="font-medium text-slate-100">
+                            {log.side === 'home' ? 'vs.' : '@'} {log.oppTeamName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                            {log.game.date} · {log.teamName}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          <span
+                            className={`font-semibold ${
+                              log.result === 'W'
+                                ? 'text-emerald-400'
+                                : log.result === 'L'
+                                ? 'text-rose-400'
+                                : 'text-slate-300'
+                            }`}
+                          >
+                            {log.result === 'W' ? 'S ' : log.result === 'L' ? 'N ' : ''}
+                            {log.teamPts}:{log.oppPts}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-orange-400">
+                          {r.pts}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                          <button
+                            type="button"
+                            disabled={r.fga === 0}
+                            onClick={() =>
+                              openGamePlayerClips(log.game, [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                              ])
+                            }
+                            className={
+                              r.fga > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                : ''
+                            }
+                          >
+                            {r.fgm}-{r.fga}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                          {formatPct(r.fgm, r.fga)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                          <button
+                            type="button"
+                            disabled={r.fg3a === 0}
+                            onClick={() =>
+                              openGamePlayerClips(log.game, [
+                                'shot_made_3',
+                                'shot_miss_3',
+                              ])
+                            }
+                            className={
+                              r.fg3a > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                : ''
+                            }
+                          >
+                            {r.fg3m}-{r.fg3a}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                          {formatPct(r.fg3m, r.fg3a)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                          {r.ftm}-{r.fta}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                          {formatPct(r.ftm, r.fta)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                          {r.oreb}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                          {r.dreb}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
+                          <button
+                            type="button"
+                            disabled={r.reb === 0}
+                            onClick={() =>
+                              openGamePlayerClips(log.game, [
+                                'rebound_off',
+                                'rebound_def',
+                              ])
+                            }
+                            className={
+                              r.reb > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                : ''
+                            }
+                          >
+                            {r.reb}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                          <button
+                            type="button"
+                            disabled={r.ast === 0}
+                            onClick={() => openGamePlayerClips(log.game, ['assist'])}
+                            className={
+                              r.ast > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                : ''
+                            }
+                          >
+                            {r.ast}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {r.stl}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {r.blk}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+                          {r.tov}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                          <button
+                            type="button"
+                            disabled={r.pf === 0}
+                            onClick={() =>
+                              openGamePlayerClips(log.game, ['foul', 'foul_offensive'])
+                            }
+                            className={
+                              r.pf > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                : ''
+                            }
+                          >
+                            {r.pf}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300">
+                          <button
+                            type="button"
+                            disabled={r.fd === 0}
+                            onClick={() =>
+                              openGamePlayerClips(log.game, ['foul_drawn'])
+                            }
+                            className={
+                              r.fd > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                : ''
+                            }
+                          >
+                            {r.fd}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
+                          {r.pir}
+                        </td>
+                        {visibleCustomStats.map((cs) => (
+                          <td
+                            key={cs.id}
+                            className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                          >
+                            {r.customCounts[cs.id] || 0}
+                          </td>
+                        ))}
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openGamePlayerClips(log.game)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
+                              title="Clips dieses Spiels ansehen"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Clips</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenGame(log.game.id)}
+                              className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+                              title="Spiel in Video-Analyse öffnen"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {/* Season Average & Totals Footer Rows */}
+                  <tr className="bg-slate-950/70 font-semibold text-slate-200 font-mono tabular-nums">
+                    <td className="py-2.5 px-3 sticky left-0 bg-slate-950/90 font-sans text-slate-200 whitespace-nowrap">
+                      Saison-Durchschnitt (Ø)
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {summary.wins}-{summary.losses}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-orange-400">
+                      {summary.ppg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {(summary.fgm / summary.gamesPlayed).toFixed(1)}-
+                      {(summary.fga / summary.gamesPlayed).toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {formatPct(summary.fgm, summary.fga)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {(summary.fg3m / summary.gamesPlayed).toFixed(1)}-
+                      {(summary.fg3a / summary.gamesPlayed).toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {formatPct(summary.fg3m, summary.fg3a)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {(summary.ftm / summary.gamesPlayed).toFixed(1)}-
+                      {(summary.fta / summary.gamesPlayed).toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {formatPct(summary.ftm, summary.fta)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {summary.orebPg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {summary.drebPg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.rpg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.apg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {summary.spg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {summary.bpg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-rose-300">
+                      {summary.tpg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {summary.pfpg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-emerald-300">
+                      {summary.fdpg.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-emerald-400">
+                      {summary.pirAvg.toFixed(1)}
+                    </td>
+                    {visibleCustomStats.map((cs) => (
+                      <td key={cs.id} className="py-2.5 px-2.5 text-right text-slate-300">
+                        {(summary.customPg[cs.id] || 0).toFixed(1)}
+                      </td>
+                    ))}
+                    <td className="py-2.5 px-3" />
+                  </tr>
+
+                  <tr className="bg-slate-950 font-semibold text-slate-100 font-mono tabular-nums">
+                    <td className="py-2.5 px-3 sticky left-0 bg-slate-950 font-sans text-slate-100 whitespace-nowrap">
+                      Saison-Gesamt ({summary.gamesPlayed} Spiele)
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">–</td>
+                    <td className="py-2.5 px-2.5 text-right text-orange-400">
+                      {summary.ptsTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.fgm}-{summary.fga}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {formatPct(summary.fgm, summary.fga)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.fg3m}-{summary.fg3a}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {formatPct(summary.fg3m, summary.fg3a)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.ftm}-{summary.fta}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {formatPct(summary.ftm, summary.fta)}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {summary.orebTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                      {summary.drebTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-100">
+                      {summary.rebTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-100">
+                      {summary.astTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.stlTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                      {summary.blkTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-rose-300">
+                      {summary.tovTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-slate-300">
+                      {summary.pfTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-emerald-300">
+                      {summary.fdTotal}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right text-emerald-400">
+                      {summary.pirTotal}
+                    </td>
+                    {visibleCustomStats.map((cs) => (
+                      <td key={cs.id} className="py-2.5 px-2.5 text-right text-slate-200">
+                        {summary.customTotals[cs.id] || 0}
+                      </td>
+                    ))}
+                    <td className="py-2.5 px-3" />
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      <SeasonClipModal
+        isOpen={Boolean(clipModal)}
+        title={clipModal?.title || ''}
+        subtitle={clipModal?.subtitle}
+        clips={clipModal?.clips || []}
+        initialIndex={clipModal?.initialIndex || 0}
+        playersById={playersById}
+        defaultPreRollSec={defaultPreRollSec}
+        onClose={() => setClipModal(null)}
+        onOpenInGame={(gameId, timestampSec, eventId) =>
+          onOpenGame(gameId, { timestampSec, eventId })
+        }
+      />
+    </div>
+  );
+};
