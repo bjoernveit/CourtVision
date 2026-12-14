@@ -49,6 +49,7 @@ interface QuickTaggerProps {
   enableFollowUpPrompts: boolean;
   currentTime: number;
   quarter: Quarter;
+  autoQuarterActive?: boolean;
   onQuarterChange: (q: Quarter) => void;
   teamSide: TeamSide;
   onTeamSideChange: (side: TeamSide) => void;
@@ -107,6 +108,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
   enableFollowUpPrompts,
   currentTime,
   quarter,
+  autoQuarterActive = false,
   onQuarterChange,
   teamSide,
   onTeamSideChange,
@@ -608,7 +610,14 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
           <span className="font-mono tabular-nums text-xs font-semibold text-orange-400 bg-slate-950 border border-slate-800 px-2.5 py-1 rounded-lg">
             @ {formatVideoTime(currentTime)}
           </span>
-          <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+          <div
+            className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-lg border border-slate-800"
+            title={
+              autoQuarterActive
+                ? 'Viertel wird automatisch aus den Zeitleisten-Markierungen berechnet'
+                : 'Aktives Viertel auswählen'
+            }
+          >
             {QUARTERS.map((q) => (
               <button
                 key={q}
@@ -623,6 +632,11 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                 {q}
               </button>
             ))}
+            {autoQuarterActive && (
+              <span className="px-1.5 text-[10px] font-mono text-amber-300/90 whitespace-nowrap">
+                Auto
+              </span>
+            )}
           </div>
         </div>
 
@@ -679,39 +693,68 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
 
       {/* Primary Basketball Stat Grid */}
       <div className="space-y-2">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleShotStart(true)}
-              className="py-2.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold transition-colors whitespace-nowrap text-center cursor-pointer"
+          <div className="grid grid-cols-2 gap-2">
+            {/* Unified Wurf Split-Button (Left = Treffer +, Right = Fehlwurf -) */}
+            <div
+              className={`group relative grid grid-cols-2 h-11 rounded-lg border border-slate-700/90 hover:border-slate-500/90 bg-slate-900 overflow-hidden transition-colors duration-150 ${
+                busy ? 'opacity-50 pointer-events-none' : ''
+              }`}
             >
-              Treffer +
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleShotStart(false)}
-              className="py-2.5 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap text-center cursor-pointer"
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleShotStart(true)}
+                title="Treffer (+)"
+                aria-label="Wurf: Treffer (+)"
+                className="relative flex items-center justify-start pl-3 bg-emerald-500/[0.11] group-hover:bg-emerald-500/[0.18] hover:!bg-emerald-500/35 text-emerald-400 hover:text-emerald-200 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400"
+              >
+                <span className="text-sm font-bold leading-none select-none">+</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleShotStart(false)}
+                title="Fehlwurf (−)"
+                aria-label="Wurf: Fehlwurf (−)"
+                className="relative flex items-center justify-end pr-3 bg-rose-500/[0.11] group-hover:bg-rose-500/[0.18] hover:!bg-rose-500/35 text-rose-400 hover:text-rose-200 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-400"
+              >
+                <span className="text-sm font-bold leading-none select-none">−</span>
+              </button>
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-semibold tracking-wide text-slate-100 drop-shadow-[0_1px_2px_rgba(2,6,23,0.9)] whitespace-nowrap select-none">
+                Wurf
+              </span>
+            </div>
+
+            {/* Unified Freiwurf Split-Button (Left = FT +, Right = FT -) */}
+            <div
+              className={`group relative grid grid-cols-2 h-11 rounded-lg border border-slate-700/90 hover:border-slate-500/90 bg-slate-900 overflow-hidden transition-colors duration-150 ${
+                busy ? 'opacity-50 pointer-events-none' : ''
+              }`}
             >
-              Fehlwurf -
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleAction('ft_made')}
-              className="py-2.5 px-2.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-medium transition-colors whitespace-nowrap text-center cursor-pointer"
-            >
-              FT +
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleAction('ft_miss')}
-              className="py-2.5 px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 text-xs font-medium transition-colors whitespace-nowrap text-center cursor-pointer"
-            >
-              FT -
-            </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleAction('ft_made')}
+                title="Freiwurf Treffer (FT +)"
+                aria-label="Freiwurf: Treffer (FT +)"
+                className="relative flex items-center justify-start pl-3 bg-emerald-500/[0.10] group-hover:bg-emerald-500/[0.17] hover:!bg-emerald-500/35 text-emerald-400 hover:text-emerald-200 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400"
+              >
+                <span className="text-sm font-bold leading-none select-none">+</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleAction('ft_miss')}
+                title="Freiwurf Fehlwurf (FT −)"
+                aria-label="Freiwurf: Fehlwurf (FT −)"
+                className="relative flex items-center justify-end pr-3 bg-rose-500/[0.10] group-hover:bg-rose-500/[0.17] hover:!bg-rose-500/35 text-rose-400 hover:text-rose-200 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-400"
+              >
+                <span className="text-sm font-bold leading-none select-none">−</span>
+              </button>
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-semibold tracking-wide text-slate-100 drop-shadow-[0_1px_2px_rgba(2,6,23,0.9)] whitespace-nowrap select-none">
+                Freiwurf
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-4 sm:grid-cols-8 lg:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-8 gap-1.5">

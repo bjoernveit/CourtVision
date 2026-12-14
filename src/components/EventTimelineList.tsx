@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Play, Search, Trash2, Edit3, Check, X, RotateCcw } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Play, Search, Trash2, Edit3, Check, X, RotateCcw, Crosshair } from 'lucide-react';
 import type {
   CustomStat,
   EventFilterState,
@@ -24,6 +24,9 @@ interface EventTimelineListProps {
   turnoverReasons: string[];
   filter: EventFilterState;
   activeEventId: string | null;
+  currentTime?: number;
+  hasVideo?: boolean;
+  currentQuarter?: Quarter;
   onFilterChange: (next: EventFilterState) => void;
   onResetFilter: () => void;
   onSelectEvent: (ev: GameEvent) => void;
@@ -70,12 +73,16 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
   turnoverReasons,
   filter,
   activeEventId,
+  currentTime = 0,
+  hasVideo = false,
+  currentQuarter,
   onFilterChange,
   onResetFilter,
   onSelectEvent,
   onUpdateEvent,
   onDeleteEvent,
 }) => {
+  const playheadRowRef = useRef<HTMLDivElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTeamSide, setEditTeamSide] = useState<TeamSide>('home');
   const [editPlayerId, setEditPlayerId] = useState<string>('__team__');
@@ -126,6 +133,16 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
     () => [...filteredEvents].reverse(),
     [filteredEvents]
   );
+
+  const videoMarkerInsertIdx = useMemo(() => {
+    if (!hasVideo) return -1;
+    const idx = displayEvents.findIndex((ev) => ev.timestampSec <= currentTime);
+    return idx === -1 ? displayEvents.length : idx;
+  }, [hasVideo, displayEvents, currentTime]);
+
+  const scrollToPlayhead = () => {
+    playheadRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const gamePlayers = useMemo(() => {
     const ids = new Set([...game.homePlayerIds, ...game.awayPlayerIds]);
@@ -253,16 +270,29 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
               ({filteredEvents.length})
             </span>
           </div>
-          {hasActiveFilter && (
-            <button
-              type="button"
-              onClick={onResetFilter}
-              className="text-xs text-orange-400 hover:text-orange-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Filter zurücksetzen</span>
-            </button>
-          )}
+          <div className="flex items-center gap-3">
+            {hasVideo && (
+              <button
+                type="button"
+                onClick={scrollToPlayhead}
+                className="text-xs text-orange-400 hover:text-orange-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                title="Zur aktuellen Videoposition in der Liste springen"
+              >
+                <Crosshair className="w-3 h-3" />
+                <span>Videoposition</span>
+              </button>
+            )}
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={onResetFilter}
+                className="text-xs text-orange-400 hover:text-orange-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Filter zurücksetzen</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Search + Dropdown Filters */}
@@ -406,38 +436,73 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
 
       {/* Timeline Event Rows (latest entries first) */}
       <div className="divide-y divide-slate-800/70 max-h-[520px] 2xl:max-h-[680px] overflow-y-auto">
-        {displayEvents.length === 0 ? (
-          <div className="py-10 px-4 text-center text-xs text-slate-500">
-            {events.length === 0
-              ? 'Noch keine Ereignisse erfasst. Starte das Video und klicke auf eine Aktion oder direkt aufs Spielfeld.'
-              : 'Keine Ereignisse entsprechen dem aktuellen Filter.'}
-          </div>
-        ) : (
-          displayEvents.map((ev) => {
-            const meta = EVENT_TYPE_LABELS[ev.eventType];
-            const player = ev.playerId ? playersById.get(ev.playerId) : undefined;
-            const teamName =
-              ev.teamSide === 'home'
-                ? game.homeTeamName
-                : ev.teamSide === 'away'
-                ? game.awayTeamName
-                : 'Allgemein';
-            const teamColor =
-              ev.teamSide === 'home'
-                ? game.homeTeamColor
-                : ev.teamSide === 'away'
-                ? game.awayTeamColor
-                : '#64748b';
-            const isActive = ev.id === activeEventId;
-            const isEditing = editingId === ev.id;
+        {(() => {
+          const playheadMarker = hasVideo ? (
+            <div
+              key="__video-playhead__"
+              ref={playheadRowRef}
+              className="px-3.5 py-2 bg-orange-500/10 border-y border-orange-500/40 flex items-center gap-3 select-none"
+              aria-label={`Aktuelle Videoposition ${formatVideoTime(currentTime)}`}
+            >
+              <span className="font-mono tabular-nums text-xs font-bold text-orange-400 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />
+                {formatVideoTime(currentTime)}
+              </span>
+              <div className="flex-1 min-w-0 flex items-center gap-2">
+                {currentQuarter && (
+                  <span className="font-mono text-[11px] text-orange-300/90 shrink-0">
+                    {currentQuarter}
+                  </span>
+                )}
+                <span className="text-xs font-semibold text-orange-200 whitespace-nowrap shrink-0">
+                  Aktuelle Videoposition
+                </span>
+                <div className="h-px flex-1 bg-orange-500/35" />
+              </div>
+            </div>
+          ) : null;
 
+          if (displayEvents.length === 0) {
             return (
-              <div
-                key={ev.id}
-                className={`px-3.5 py-2.5 transition-colors ${
-                  isActive ? 'bg-orange-500/10' : 'hover:bg-slate-800/40'
-                }`}
-              >
+              <>
+                {playheadMarker}
+                <div className="py-10 px-4 text-center text-xs text-slate-500">
+                  {events.length === 0
+                    ? 'Noch keine Ereignisse erfasst. Starte das Video und klicke auf eine Aktion oder direkt aufs Spielfeld.'
+                    : 'Keine Ereignisse entsprechen dem aktuellen Filter.'}
+                </div>
+              </>
+            );
+          }
+
+          return (
+            <>
+              {displayEvents.map((ev, index) => {
+                const meta = EVENT_TYPE_LABELS[ev.eventType];
+                const player = ev.playerId ? playersById.get(ev.playerId) : undefined;
+                const teamName =
+                  ev.teamSide === 'home'
+                    ? game.homeTeamName
+                    : ev.teamSide === 'away'
+                    ? game.awayTeamName
+                    : 'Allgemein';
+                const teamColor =
+                  ev.teamSide === 'home'
+                    ? game.homeTeamColor
+                    : ev.teamSide === 'away'
+                    ? game.awayTeamColor
+                    : '#64748b';
+                const isActive = ev.id === activeEventId;
+                const isEditing = editingId === ev.id;
+
+                return (
+                  <React.Fragment key={ev.id}>
+                    {videoMarkerInsertIdx === index && playheadMarker}
+                    <div
+                      className={`px-3.5 py-2.5 transition-colors ${
+                        isActive ? 'bg-orange-500/10' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
                 <div className="flex items-start justify-between gap-3">
                   {/* Clickable Timestamp + Description */}
                   <button
@@ -782,12 +847,16 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
                           </button>
                         </div>
                       </div>
+                    </div>
+                  )}
                   </div>
-                )}
-              </div>
-            );
-          })
-        )}
+                  </React.Fragment>
+                );
+              })}
+              {videoMarkerInsertIdx === displayEvents.length && playheadMarker}
+            </>
+          );
+        })()}
       </div>
     </div>
   );

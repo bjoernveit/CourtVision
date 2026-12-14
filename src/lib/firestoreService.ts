@@ -23,6 +23,7 @@ import type {
   PlayerPosition,
   PlayOutcome,
   Quarter,
+  QuarterEndMarkers,
   ShotClassification,
   Team,
   TeamSide,
@@ -40,6 +41,7 @@ import {
   sanitizeManualBoxScoreEntries,
   sanitizePtsPerTsaColors,
   sanitizePtsPerTsaThresholds,
+  sanitizeQuarterEndMarkers,
   sanitizeString,
 } from './validation';
 
@@ -612,6 +614,23 @@ export async function updateGameManualBoxScore(
   try {
     await updateDoc(doc(db, 'games', gameId), clean);
     return result;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateGameQuarterEndMarkers(
+  gameId: string,
+  markers: QuarterEndMarkers
+): Promise<QuarterEndMarkers> {
+  const path = `games/${gameId}`;
+  const cleanMarkers = sanitizeQuarterEndMarkers(markers);
+  try {
+    await updateDoc(doc(db, 'games', gameId), {
+      quarterEndMarkers: cleanMarkers,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanMarkers;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }

@@ -40,8 +40,19 @@ import {
   seedSampleWorkspace,
   updateGameEvent,
   updateGameManualBoxScore,
+  updateGameQuarterEndMarkers,
 } from './lib/firestoreService';
-import { DEFAULT_USER_SETTINGS, LIMITS } from './lib/validation';
+import {
+  applyQuarterEndMarkersToEvents,
+  DEFAULT_USER_SETTINGS,
+  LIMITS,
+} from './lib/validation';
+import {
+  computeGameOverviewMetrics,
+  computeQuarterScores,
+  formatPtsPerTsa,
+  getPtsPerTsaColor,
+} from './lib/stats';
 import type {
   CustomStat,
   CustomStatCategory,
@@ -53,6 +64,7 @@ import type {
   PlayerPosition,
   PlayOutcome,
   Quarter,
+  QuarterEndMarkers,
   ShotClassification,
   Team,
   TeamSide,
@@ -172,9 +184,15 @@ function AppShell() {
     }
   }, [user?.uid, selectedGameId, eventsByGame, loadEventsForGame]);
 
-  // Load events for all games when opening Season Analytics or Player Profile
+  // Load events for all games when opening Games Overview, Season Analytics, or Player Profile
   useEffect(() => {
-    if ((view !== 'analytics' && view !== 'player') || !user?.uid || games.length === 0) return;
+    if (
+      (view !== 'games' && view !== 'analytics' && view !== 'player') ||
+      !user?.uid ||
+      games.length === 0
+    ) {
+      return;
+    }
     const missing = games.filter((g) => !eventsByGame[g.id]).slice(0, 25);
     if (missing.length === 0) return;
 
@@ -210,6 +228,24 @@ function AppShell() {
     for (const p of players) map.set(p.id, p);
     return map;
   }, [players]);
+
+  const teamsById = useMemo(() => {
+    const map = new Map<string, Team>();
+    for (const t of teams) map.set(t.id, t);
+    return map;
+  }, [teams]);
+
+  const effectiveEventsByGame = useMemo(() => {
+    const result: Record<string, GameEvent[]> = {};
+    const gameMap = new Map(games.map((g) => [g.id, g]));
+    for (const [gameId, list] of Object.entries(eventsByGame)) {
+      const g = gameMap.get(gameId);
+      result[gameId] = g?.quarterEndMarkers
+        ? applyQuarterEndMarkersToEvents(list, g.quarterEndMarkers)
+        : list;
+    }
+    return result;
+  }, [eventsByGame, games]);
 
   const activeGame = useMemo(
     () => games.find((g) => g.id === selectedGameId) || games[0] || null,
@@ -313,6 +349,18 @@ function AppShell() {
                 : {}),
             }
           : g
+      )
+    );
+  };
+
+  const handleUpdateQuarterEndMarkers = async (
+    gameId: string,
+    markers: QuarterEndMarkers
+  ) => {
+    const saved = await updateGameQuarterEndMarkers(gameId, markers);
+    setGames((prev) =>
+      prev.map((g) =>
+        g.id === gameId ? { ...g, quarterEndMarkers: saved } : g
       )
     );
   };
@@ -841,13 +889,91 @@ function AppShell() {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-5">
                 {games.map((g) => {
                   const hasVideo = Boolean(g.youtubeVideoId);
                   const thumbUrl = hasVideo
                     ? `https://i.ytimg.com/vi/${g.youtubeVideoId}/hqdefault.jpg`
                     : '';
                   const isBroken = !hasVideo || brokenThumbs[g.id];
+                  const gameEvents = effectiveEventsByGame[g.id] || [];
+                  const eventsLoaded = Boolean(eventsByGame[g.id]);
+                  const overview = computeGameOverviewMetrics(
+                    gameEvents,
+                    playersById,
+                    g,
+                    customStats
+                  );
+                  const qScores = computeQuarterScores(gameEvents);
+                  const hasQEvents = Object.values(qScores).some(
+                    (q) => q.home > 0 || q.away > 0
+                  );
+                  const homeShort =
+                    teamsById.get(g.homeTeamId)?.shortName ||
+                    g.homeTeamName.slice(0, 10);
+                  const awayShort =
+                    teamsById.get(g.awayTeamId)?.shortName ||
+                    g.awayTeamName.slice(0, 10);
+                  const homeTsaColor = getPtsPerTsaColor(
+                    overview.homeTotals.ptsPerTsa,
+                    settings.ptsPerTsaThresholds,
+                    settings.ptsPerTsaColors
+                  );
+                  const awayTsaColor = getPtsPerTsaColor(
+                    overview.awayTotals.ptsPerTsa,
+                    settings.ptsPerTsaThresholds,
+                    settings.ptsPerTsaColors
+                  );
+
+                  const fmtPct = (v: number | null) =>
+                    v === null ? '–' : `${v.toFixed(1)}%`;
+                  const fmtRate = (v: number | null) =>
+                    v === null ? '–' : v.toFixed(3);
+                  const fmtDec1 = (v: number | null) =>
+                    v === null ? '–' : v.toFixed(1);
+
+                  const fourFactorsRows = [
+                    {
+                      key: 'efg',
+                      label: 'eFG%',
+                      hint: 'Effective Field Goal % = (FG + 0,5 × 3P) / FGA',
+                      homeVal: overview.home.efgPct,
+                      awayVal: overview.away.efgPct,
+                      homeText: fmtPct(overview.home.efgPct),
+                      awayText: fmtPct(overview.away.efgPct),
+                      lowerIsBetter: false,
+                    },
+                    {
+                      key: 'tov',
+                      label: 'TOV%',
+                      hint: 'Turnover % = TOV / (FGA + 0,44 × FTA + TOV) · niedriger ist besser',
+                      homeVal: overview.home.tovPct,
+                      awayVal: overview.away.tovPct,
+                      homeText: fmtPct(overview.home.tovPct),
+                      awayText: fmtPct(overview.away.tovPct),
+                      lowerIsBetter: true,
+                    },
+                    {
+                      key: 'orb',
+                      label: 'ORB%',
+                      hint: 'Offensive Rebound % = ORB / (ORB + Geg. DRB)',
+                      homeVal: overview.home.orbPct,
+                      awayVal: overview.away.orbPct,
+                      homeText: fmtPct(overview.home.orbPct),
+                      awayText: fmtPct(overview.away.orbPct),
+                      lowerIsBetter: false,
+                    },
+                    {
+                      key: 'ftr',
+                      label: 'FT/FGA',
+                      hint: 'Free Throw Rate = FTM / FGA',
+                      homeVal: overview.home.ftPerFga,
+                      awayVal: overview.away.ftPerFga,
+                      homeText: fmtRate(overview.home.ftPerFga),
+                      awayText: fmtRate(overview.away.ftPerFga),
+                      lowerIsBetter: false,
+                    },
+                  ];
 
                   return (
                     <div
@@ -857,9 +983,9 @@ function AppShell() {
                       <button
                         type="button"
                         onClick={() => handleOpenGame(g.id)}
-                        className="text-left block w-full"
+                        className="text-left block w-full cursor-pointer"
                       >
-                        <div className="relative aspect-video bg-slate-950 overflow-hidden">
+                        <div className="relative h-36 bg-slate-950 overflow-hidden">
                           {!isBroken && hasVideo ? (
                             <img
                               src={thumbUrl}
@@ -871,56 +997,228 @@ function AppShell() {
                               className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                             />
                           ) : (
-                            <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-900 to-slate-950 text-slate-500">
-                              <Film className="w-8 h-8 text-orange-500/60" />
+                            <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-slate-900 to-slate-950 text-slate-500">
+                              <Film className="w-7 h-7 text-orange-500/60" />
                               <span className="text-xs font-mono">
                                 {hasVideo ? g.youtubeVideoId : 'Kein Video hinterlegt'}
                               </span>
                             </div>
                           )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent flex items-end justify-between gap-2 p-3">
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent flex items-end justify-between gap-2 p-3">
                             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-white">
                               <Play className="w-3.5 h-3.5 text-orange-400 fill-current" />
                               <span>{hasVideo ? 'Video-Analyse öffnen' : 'Spiel öffnen'}</span>
                             </span>
                             {g.manualBoxScore && (
-                              <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-[10px] font-semibold text-orange-300">
+                              <span className="text-[11px] font-medium text-orange-300">
                                 Manueller Box Score
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="p-4 space-y-1.5">
-                          <h2 className="text-sm font-semibold font-display text-slate-100 line-clamp-1">
-                            {g.title}
-                          </h2>
-                          <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono tabular-nums">{g.date}</span>
-                            {g.competition && (
-                              <>
-                                <span>·</span>
-                                <span className="truncate">{g.competition}</span>
-                              </>
+                        <div className="p-4 space-y-3">
+                          {/* Title & Date */}
+                          <div>
+                            <h2 className="text-sm font-semibold font-display text-slate-100 line-clamp-1">
+                              {g.title}
+                            </h2>
+                            <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <span className="font-mono tabular-nums">{g.date}</span>
+                              {g.competition && (
+                                <>
+                                  <span>·</span>
+                                  <span className="truncate">{g.competition}</span>
+                                </>
+                              )}
+                              {eventsLoaded && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-mono tabular-nums">
+                                    {gameEvents.length} Aktionen
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Matchup & Score */}
+                          <div className="bg-slate-950/60 rounded-lg px-3 py-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: g.homeTeamColor }}
+                                />
+                                <span className="text-xs font-medium text-slate-200 truncate">
+                                  {g.homeTeamName}
+                                </span>
+                              </div>
+                              <div className="font-mono tabular-nums text-base font-bold text-slate-100 px-2 whitespace-nowrap shrink-0">
+                                {overview.hasStats
+                                  ? `${overview.homeScore} : ${overview.awayScore}`
+                                  : '– : –'}
+                              </div>
+                              <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1 text-right">
+                                <span className="text-xs font-medium text-slate-200 truncate">
+                                  {g.awayTeamName}
+                                </span>
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: g.awayTeamColor }}
+                                />
+                              </div>
+                            </div>
+
+                            {hasQEvents && (
+                              <div className="flex items-center justify-center gap-3 pt-1 border-t border-slate-800/70 text-[10px] font-mono tabular-nums text-slate-400">
+                                {(['Q1', 'Q2', 'Q3', 'Q4'] as Quarter[]).map((q) => (
+                                  <span key={q}>
+                                    <span className="text-slate-500 mr-1">{q}</span>
+                                    <span className="text-slate-300">
+                                      {qScores[q].home}:{qScores[q].away}
+                                    </span>
+                                  </span>
+                                ))}
+                                {(qScores.OT1.home > 0 || qScores.OT1.away > 0) && (
+                                  <span>
+                                    <span className="text-slate-500 mr-1">OT1</span>
+                                    <span className="text-slate-300">
+                                      {qScores.OT1.home}:{qScores.OT1.away}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </div>
-                          <div className="text-xs text-slate-300 pt-1 flex items-center gap-2">
-                            <span className="inline-flex items-center gap-1">
-                              <span
-                                className="w-2 h-2 rounded-full"
-                                style={{ backgroundColor: g.homeTeamColor }}
-                              />
-                              {g.homeTeamName}
-                            </span>
-                            <span className="text-slate-600">vs.</span>
-                            <span className="inline-flex items-center gap-1">
-                              <span
-                                className="w-2 h-2 rounded-full"
-                                style={{ backgroundColor: g.awayTeamColor }}
-                              />
-                              {g.awayTeamName}
-                            </span>
-                          </div>
+
+                          {/* Key Metrics + Basketball-Reference Four Factors */}
+                          {!eventsLoaded && !g.manualBoxScore ? (
+                            <div className="text-[11px] text-slate-500 py-2">
+                              Lade Spielstatistiken...
+                            </div>
+                          ) : !overview.hasStats ? (
+                            <div className="text-[11px] text-slate-500 py-1">
+                              Noch keine Statistiken erfasst
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {/* Key Metrics at a Glance */}
+                              <div className="grid grid-cols-4 gap-2 py-1.5 border-y border-slate-800/80 text-center font-mono tabular-nums">
+                                <div title="Offensiv-Rating (Punkte pro 100 Ballbesitze)">
+                                  <div className="text-[10px] text-slate-500">ORtg</div>
+                                  <div className="text-[11px] font-semibold text-slate-200 mt-0.5">
+                                    {fmtDec1(overview.home.offRating)}
+                                    <span className="text-slate-600 mx-0.5">/</span>
+                                    {fmtDec1(overview.away.offRating)}
+                                  </div>
+                                </div>
+                                <div title="Punkte pro True Shooting Attempt (PKT / TSA)">
+                                  <div className="text-[10px] text-slate-500">PKT/TSA</div>
+                                  <div className="text-[11px] font-semibold mt-0.5">
+                                    <span
+                                      style={
+                                        homeTsaColor ? { color: homeTsaColor } : undefined
+                                      }
+                                      className={!homeTsaColor ? 'text-slate-300' : ''}
+                                    >
+                                      {formatPtsPerTsa(overview.homeTotals.ptsPerTsa)}
+                                    </span>
+                                    <span className="text-slate-600 mx-0.5">/</span>
+                                    <span
+                                      style={
+                                        awayTsaColor ? { color: awayTsaColor } : undefined
+                                      }
+                                      className={!awayTsaColor ? 'text-slate-300' : ''}
+                                    >
+                                      {formatPtsPerTsa(overview.awayTotals.ptsPerTsa)}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div title="Geschätzte Ballbesitze (Possessions)">
+                                  <div className="text-[10px] text-slate-500">Poss.</div>
+                                  <div className="text-[11px] font-semibold text-slate-200 mt-0.5">
+                                    {overview.pacePossessions !== null
+                                      ? Math.round(overview.pacePossessions)
+                                      : '–'}
+                                  </div>
+                                </div>
+                                <div title="Assists · Rebounds (Heim : Gast)">
+                                  <div className="text-[10px] text-slate-500">AST·REB</div>
+                                  <div className="text-[11px] font-semibold text-slate-200 mt-0.5">
+                                    {overview.homeTotals.ast}:{overview.awayTotals.ast}
+                                    <span className="text-slate-600 mx-0.5">·</span>
+                                    {overview.homeTotals.reb}:{overview.awayTotals.reb}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Four Factors Table (Basketball-Reference) */}
+                              <div className="space-y-1">
+                                <div className="grid grid-cols-3 text-[10px] text-slate-500 pb-0.5">
+                                  <span className="font-medium text-slate-400">
+                                    Four Factors
+                                  </span>
+                                  <span className="text-right font-mono truncate">
+                                    {homeShort}
+                                  </span>
+                                  <span className="text-right font-mono truncate">
+                                    {awayShort}
+                                  </span>
+                                </div>
+                                <div className="divide-y divide-slate-800/60">
+                                  {fourFactorsRows.map((row) => {
+                                    const canCompare =
+                                      row.homeVal !== null &&
+                                      row.awayVal !== null &&
+                                      Math.abs(row.homeVal - row.awayVal) > 0.0005;
+                                    const homeBetter = canCompare
+                                      ? row.lowerIsBetter
+                                        ? row.homeVal! < row.awayVal!
+                                        : row.homeVal! > row.awayVal!
+                                      : false;
+                                    const awayBetter = canCompare
+                                      ? row.lowerIsBetter
+                                        ? row.awayVal! < row.homeVal!
+                                        : row.awayVal! > row.homeVal!
+                                      : false;
+
+                                    return (
+                                      <div
+                                        key={row.key}
+                                        title={row.hint}
+                                        className="grid grid-cols-3 items-center py-1 text-[11px] font-mono tabular-nums"
+                                      >
+                                        <span className="text-slate-400 font-sans">
+                                          {row.label}
+                                        </span>
+                                        <span
+                                          className={`text-right ${
+                                            homeBetter
+                                              ? 'text-emerald-400 font-semibold'
+                                              : 'text-slate-300'
+                                          }`}
+                                        >
+                                          {homeBetter ? '▲ ' : ''}
+                                          {row.homeText}
+                                        </span>
+                                        <span
+                                          className={`text-right ${
+                                            awayBetter
+                                              ? 'text-emerald-400 font-semibold'
+                                              : 'text-slate-300'
+                                          }`}
+                                        >
+                                          {awayBetter ? '▲ ' : ''}
+                                          {row.awayText}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </button>
 
@@ -963,7 +1261,7 @@ function AppShell() {
         {view === 'analyze' && activeGame && (
           <GameWorkspace
             game={activeGame}
-            events={eventsByGame[activeGame.id] || []}
+            events={effectiveEventsByGame[activeGame.id] || []}
             loadingEvents={loadingEvents}
             playersById={playersById}
             customStats={customStats}
@@ -987,6 +1285,9 @@ function AppShell() {
             onAddTurnoverReason={handleAddTurnoverReason}
             onUpdateManualBoxScore={(updates) =>
               handleUpdateManualBoxScore(activeGame.id, updates)
+            }
+            onUpdateQuarterEndMarkers={(markers) =>
+              handleUpdateQuarterEndMarkers(activeGame.id, markers)
             }
           />
         )}
@@ -1018,7 +1319,7 @@ function AppShell() {
         {view === 'analytics' && (
           <SeasonAnalytics
             games={games}
-            eventsByGame={eventsByGame}
+            eventsByGame={effectiveEventsByGame}
             loadingAllEvents={loadingAllEvents}
             teams={teams}
             playersById={playersById}
@@ -1039,7 +1340,7 @@ function AppShell() {
             players={players}
             teams={teams}
             games={games}
-            eventsByGame={eventsByGame}
+            eventsByGame={effectiveEventsByGame}
             loadingAllEvents={loadingAllEvents}
             playersById={playersById}
             customStats={customStats}

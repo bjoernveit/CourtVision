@@ -52,6 +52,8 @@ export interface ShotClassification {
 
 export type TrackingMode = 'players' | 'team_only';
 
+export type QuarterEndMarkers = Partial<Record<Quarter, number>>;
+
 export interface Game {
   id: string;
   ownerId: string;
@@ -74,6 +76,7 @@ export interface Game {
   manualBoxScore?: boolean;
   manualHomeBoxScore?: ManualBoxScoreEntry[];
   manualAwayBoxScore?: ManualBoxScoreEntry[];
+  quarterEndMarkers?: QuarterEndMarkers;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

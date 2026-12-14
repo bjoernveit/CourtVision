@@ -7,6 +7,7 @@ import type {
   ManualBoxScoreEntry,
   Player,
   Quarter,
+  ShotClassification,
 } from '../types/basketball';
 import {
   DEFAULT_PTS_PER_TSA_COLORS,
@@ -609,6 +610,71 @@ export function computeShotClassificationStats(
     .sort((a, b) => {
       if (b.fga !== a.fga) return b.fga - a.fga;
       return a.label.localeCompare(b.label, 'de');
+    });
+}
+
+export interface ShotClassificationBreakdownGroup {
+  group: string;
+  rows: Array<
+    ShotClassificationBreakdown & { color: string; sortOrder: number }
+  >;
+}
+
+export function groupShotClassificationBreakdown(
+  rows: ShotClassificationBreakdown[],
+  classifications: ShotClassification[]
+): ShotClassificationBreakdownGroup[] {
+  const metaByLabel = new Map<string, ShotClassification>();
+  const groupOrder = new Map<string, number>();
+
+  for (const sc of classifications) {
+    metaByLabel.set(sc.label, sc);
+    const grp = sc.group.trim() || 'Allgemein';
+    if (!groupOrder.has(grp)) {
+      groupOrder.set(grp, sc.sortOrder);
+    }
+  }
+
+  const byGroup = new Map<
+    string,
+    Array<ShotClassificationBreakdown & { color: string; sortOrder: number }>
+  >();
+
+  for (const row of rows) {
+    const meta = metaByLabel.get(row.label);
+    const grp = meta?.group?.trim() || 'Allgemein';
+    const enriched = {
+      ...row,
+      color: meta?.color || '#38bdf8',
+      sortOrder: meta?.sortOrder ?? 9999,
+    };
+    const arr = byGroup.get(grp) || [];
+    arr.push(enriched);
+    byGroup.set(grp, arr);
+  }
+
+  return Array.from(byGroup.entries())
+    .map(([group, groupRows]) => ({
+      group,
+      rows: [...groupRows].sort((a, b) => {
+        if (b.fga !== a.fga) return b.fga - a.fga;
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.label.localeCompare(b.label, 'de');
+      }),
+    }))
+    .sort((a, b) => {
+      const aKnown = groupOrder.has(a.group);
+      const bKnown = groupOrder.has(b.group);
+      if (aKnown && !bKnown) return -1;
+      if (!aKnown && bKnown) return 1;
+      if (aKnown && bKnown) {
+        const oa = groupOrder.get(a.group)!;
+        const ob = groupOrder.get(b.group)!;
+        if (oa !== ob) return oa - ob;
+      }
+      if (a.group === 'Allgemein' && b.group !== 'Allgemein') return 1;
+      if (b.group === 'Allgemein' && a.group !== 'Allgemein') return -1;
+      return a.group.localeCompare(b.group, 'de');
     });
 }
 
@@ -2267,4 +2333,113 @@ export function computePlayerProfileAnalytics(
     teamOptions: Array.from(teamOptionMap.values()),
   };
 }
+
+export interface TeamFourFactors {
+  efgPct: number | null; // (FG + 0.5 * 3P) / FGA * 100
+  tovPct: number | null; // 100 * TOV / (FGA + 0.44 * FTA + TOV)
+  orbPct: number | null; // 100 * ORB / (ORB + OppDRB)
+  drbPct: number | null; // 100 * DRB / (OppORB + DRB)
+  ftPerFga: number | null; // FTM / FGA
+  possessions: number | null;
+  offRating: number | null; // 100 * PTS / Possessions
+  tsPct: number | null; // 100 * PTS / (2 * (FGA + 0.44 * FTA))
+}
+
+export interface GameOverviewMetrics {
+  home: TeamFourFactors;
+  away: TeamFourFactors;
+  homeTotals: BoxScoreRow;
+  awayTotals: BoxScoreRow;
+  homeScore: number;
+  awayScore: number;
+  hasStats: boolean;
+  pacePossessions: number | null;
+}
+
+function estimateSidePossessions(tm: BoxScoreRow, opp: BoxScoreRow): number {
+  const rebPool = tm.oreb + opp.dreb;
+  const orbFactor = rebPool > 0 ? tm.oreb / rebPool : 0;
+  return Math.max(
+    0,
+    tm.fga +
+      0.4 * tm.fta -
+      1.07 * orbFactor * (tm.fga - tm.fgm) +
+      tm.tov
+  );
+}
+
+export function computeTeamFourFactors(
+  tm: BoxScoreRow,
+  opp: BoxScoreRow,
+  sharedPossessions: number | null
+): TeamFourFactors {
+  const efgPct =
+    tm.fga > 0 ? ((tm.fgm + 0.5 * tm.fg3m) / tm.fga) * 100 : null;
+  const tovDenom = tm.fga + 0.44 * tm.fta + tm.tov;
+  const tovPct = tovDenom > 0 ? (tm.tov / tovDenom) * 100 : null;
+  const orbDenom = tm.oreb + opp.dreb;
+  const orbPct = orbDenom > 0 ? (tm.oreb / orbDenom) * 100 : null;
+  const drbDenom = tm.dreb + opp.oreb;
+  const drbPct = drbDenom > 0 ? (tm.dreb / drbDenom) * 100 : null;
+  const ftPerFga = tm.fga > 0 ? tm.ftm / tm.fga : null;
+  const tsa = tm.fga + 0.44 * tm.fta;
+  const tsPct = tsa > 0 ? (tm.pts / (2 * tsa)) * 100 : null;
+  const offRating =
+    sharedPossessions !== null && sharedPossessions > 0
+      ? (tm.pts / sharedPossessions) * 100
+      : null;
+
+  return {
+    efgPct,
+    tovPct,
+    orbPct,
+    drbPct,
+    ftPerFga,
+    possessions: sharedPossessions,
+    offRating,
+    tsPct,
+  };
+}
+
+export function computeGameOverviewMetrics(
+  events: GameEvent[],
+  playersById: Map<string, Player>,
+  game: Game,
+  customStats: CustomStat[]
+): GameOverviewMetrics {
+  const homeBox = computeBoxScore(events, 'home', playersById, game, customStats);
+  const awayBox = computeBoxScore(events, 'away', playersById, game, customStats);
+  const h = homeBox.totals;
+  const a = awayBox.totals;
+
+  const homeHasActivity = hasAnyBoxScoreStat(h);
+  const awayHasActivity = hasAnyBoxScoreStat(a);
+  const hasStats = homeHasActivity || awayHasActivity;
+
+  let pacePossessions: number | null = null;
+  if (hasStats) {
+    const hPoss = estimateSidePossessions(h, a);
+    const aPoss = estimateSidePossessions(a, h);
+    if (homeHasActivity && awayHasActivity) {
+      pacePossessions = 0.5 * (hPoss + aPoss);
+    } else if (homeHasActivity) {
+      pacePossessions = hPoss;
+    } else {
+      pacePossessions = aPoss;
+    }
+    if (pacePossessions <= 0) pacePossessions = null;
+  }
+
+  return {
+    home: computeTeamFourFactors(h, a, pacePossessions),
+    away: computeTeamFourFactors(a, h, pacePossessions),
+    homeTotals: h,
+    awayTotals: a,
+    homeScore: homeBox.score,
+    awayScore: awayBox.score,
+    hasStats,
+    pacePossessions,
+  };
+}
+
 

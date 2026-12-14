@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { formatVideoTime } from '../lib/validation';
+import type { Quarter } from '../types/basketball';
 
 declare global {
   interface Window {
@@ -59,11 +60,24 @@ export interface YouTubePlayerHandle {
   getCurrentTime: () => number;
 }
 
+export interface LiveVideoScore {
+  homeTeamName: string;
+  awayTeamName: string;
+  homeTeamColor: string;
+  awayTeamColor: string;
+  homeScore: number;
+  awayScore: number;
+  quarter: Quarter;
+  quarterHomeScore: number;
+  quarterAwayScore: number;
+}
+
 interface YouTubePlayerProps {
   videoId: string;
   youtubeUrl: string;
   initialStartSec?: number;
   autoPlayOnReady?: boolean;
+  liveScore?: LiveVideoScore | null;
   onTimeUpdate?: (currentSec: number, durationSec: number, isPlaying: boolean) => void;
 }
 
@@ -96,7 +110,7 @@ const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export const YouTubePlayer = React.memo(
   forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-    ({ videoId, youtubeUrl, initialStartSec, autoPlayOnReady, onTimeUpdate }, ref) => {
+    ({ videoId, youtubeUrl, initialStartSec, autoPlayOnReady, liveScore, onTimeUpdate }, ref) => {
       const containerRef = useRef<HTMLDivElement | null>(null);
       const playerRef = useRef<YTPlayerInstance | null>(null);
       const [ready, setReady] = useState(false);
@@ -308,6 +322,53 @@ export const YouTubePlayer = React.memo(
               </div>
             )}
           </div>
+
+          {/* Live Score Bar (only when not in manual box score mode) */}
+          {liveScore && (
+            <div className="px-3.5 py-2 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
+                <span className="font-sans font-medium text-slate-400">Live Score</span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-orange-400 font-semibold">{liveScore.quarter}</span>
+              </div>
+
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: liveScore.homeTeamColor }}
+                  />
+                  <span className="text-xs font-medium text-slate-200 truncate max-w-[110px] sm:max-w-[160px]">
+                    {liveScore.homeTeamName}
+                  </span>
+                </div>
+                <div className="font-mono tabular-nums text-base font-bold text-slate-100 px-1.5 whitespace-nowrap">
+                  {liveScore.homeScore}
+                  <span className="text-slate-600 mx-1">:</span>
+                  {liveScore.awayScore}
+                </div>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-medium text-slate-200 truncate max-w-[110px] sm:max-w-[160px]">
+                    {liveScore.awayTeamName}
+                  </span>
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: liveScore.awayTeamColor }}
+                  />
+                </div>
+              </div>
+
+              <div
+                className="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap"
+                title={`Punktestand im laufenden Viertel (${liveScore.quarter}) bis zur aktuellen Videozeit`}
+              >
+                {liveScore.quarter}:{' '}
+                <span className="text-slate-200 font-semibold">
+                  {liveScore.quarterHomeScore}:{liveScore.quarterAwayScore}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Transport Bar */}
           <div className="px-3 py-2.5 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">

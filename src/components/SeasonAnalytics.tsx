@@ -17,6 +17,7 @@ import {
   formatTsa,
   getPtsPerTsaColor,
   groupEventsIntoClips,
+  groupShotClassificationBreakdown,
   type PlayStatsRow,
   type TeamSeasonTotalsAvg,
 } from '../lib/stats';
@@ -262,11 +263,14 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     return { total, rows };
   }, [allRelevantEvents, selectedPlayerFilter, selectedPlayFilter]);
 
-  const classificationMetaByLabel = useMemo(() => {
-    const map = new Map<string, ShotClassification>();
-    for (const sc of shotClassifications) map.set(sc.label, sc);
-    return map;
-  }, [shotClassifications]);
+  const groupedClassificationBreakdown = useMemo(
+    () =>
+      groupShotClassificationBreakdown(
+        classificationBreakdown,
+        shotClassifications
+      ),
+    [classificationBreakdown, shotClassifications]
+  );
 
   const shotChartBaseEvents =
     shotChartScope === 'team' ? allShotEvents : opponentShotEvents;
@@ -1349,14 +1353,14 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       />
 
       {/* Shot Classification Breakdown */}
-      {classificationBreakdown.length > 0 && (
+      {groupedClassificationBreakdown.length > 0 && (
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold font-display text-slate-100">
               Wurf-Analyse nach Klassifizierung
             </h2>
             <span className="text-xs text-slate-400">
-              Trefferquoten je Wurf-Merkmal (Mehrfachzuordnung berücksichtigt)
+              Gruppiert nach Klassifizierungs-Gruppe (Mehrfachzuordnung berücksichtigt)
             </span>
           </div>
           <div className="overflow-x-auto">
@@ -1364,7 +1368,6 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
                   <th className="py-2.5 px-3">Merkmal</th>
-                  <th className="py-2.5 px-3">Gruppe</th>
                   <th className="py-2.5 px-3 text-right font-mono">FG</th>
                   <th className="py-2.5 px-3 text-right font-mono">FG%</th>
                   <th className="py-2.5 px-3 text-right font-mono">2PT</th>
@@ -1378,89 +1381,101 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {classificationBreakdown.map((row) => {
-                  const meta = classificationMetaByLabel.get(row.label);
-                  const pct = row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
-                  return (
-                    <tr key={row.label} className="hover:bg-slate-800/35 text-xs">
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-2 font-medium text-slate-100">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: meta?.color || '#38bdf8' }}
-                          />
-                          {row.label}
+                {groupedClassificationBreakdown.map((grp) => (
+                  <React.Fragment key={grp.group}>
+                    <tr className="bg-slate-950/80 border-t border-slate-800/90">
+                      <td colSpan={9} className="py-2 px-3 text-xs font-semibold text-slate-200">
+                        <span>{grp.group}</span>
+                        <span className="text-slate-500 font-normal ml-2">
+                          · {grp.rows.length}{' '}
+                          {grp.rows.length === 1 ? 'Merkmal' : 'Merkmale'}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-slate-400 whitespace-nowrap">
-                        {meta?.group || '–'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
-                        {row.fgm}/{row.fga}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        <div className="inline-flex items-center gap-2 justify-end">
-                          <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                            <div
-                              className="h-full bg-orange-500"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                          <span className="font-semibold text-orange-400 w-9 text-right">
-                            {formatPct(row.fgm, row.fga)}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                        {row.fg2a > 0 ? `${row.fg2m}/${row.fg2a} (${formatPct(row.fg2m, row.fg2a)})` : '–'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                        {row.fg3a > 0 ? `${row.fg3m}/${row.fg3a} (${formatPct(row.fg3m, row.fg3a)})` : '–'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
-                        {row.pts}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                        {formatTsa(row.tsa)}
-                      </td>
-                      <td
-                        className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
-                        style={
-                          row.ptsPerTsa !== null
-                            ? {
-                                color: getPtsPerTsaColor(
-                                  row.ptsPerTsa,
-                                  tsaThresholds,
-                                  tsaColors
-                                ),
-                              }
-                            : undefined
-                        }
-                      >
-                        {formatPtsPerTsa(row.ptsPerTsa)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const matching = allRelevantShotEvents.filter((ev) =>
-                              (ev.shotClassifications || []).includes(row.label)
-                            );
-                            openClipsForEvents(
-                              `Wurf-Klassifizierung: ${row.label}`,
-                              `${matching.length} Würfe über alle Spiele`,
-                              matching
-                            );
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          <span>Clips</span>
-                        </button>
-                      </td>
                     </tr>
-                  );
-                })}
+                    {grp.rows.map((row) => {
+                      const pct = row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
+                      return (
+                        <tr key={row.label} className="hover:bg-slate-800/35 text-xs">
+                          <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-2 font-medium text-slate-100">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: row.color }}
+                              />
+                              {row.label}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
+                            {row.fgm}/{row.fga}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            <div className="inline-flex items-center gap-2 justify-end">
+                              <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-orange-500"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <span className="font-semibold text-orange-400 w-9 text-right">
+                                {formatPct(row.fgm, row.fga)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                            {row.fg2a > 0 ? `${row.fg2m}/${row.fg2a} (${formatPct(row.fg2m, row.fg2a)})` : '–'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                            {row.fg3a > 0 ? `${row.fg3m}/${row.fg3a} (${formatPct(row.fg3m, row.fg3a)})` : '–'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
+                            {row.pts}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                            {formatTsa(row.tsa)}
+                          </td>
+                          <td
+                            className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
+                            style={
+                              row.ptsPerTsa !== null
+                                ? {
+                                    color: getPtsPerTsaColor(
+                                      row.ptsPerTsa,
+                                      tsaThresholds,
+                                      tsaColors
+                                    ),
+                                  }
+                                : undefined
+                            }
+                          >
+                            {formatPtsPerTsa(row.ptsPerTsa)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matching = allRelevantShotEvents.filter((ev) =>
+                                  (ev.shotClassifications || []).includes(row.label)
+                                );
+                                openClipsForEvents(
+                                  `Wurf-Klassifizierung: ${row.label}`,
+                                  (n) =>
+                                    `${n} ${
+                                      n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
+                                    } über alle Spiele`,
+                                  matching
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Clips</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
               </tbody>
             </table>
           </div>

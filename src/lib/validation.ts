@@ -1,7 +1,9 @@
 import type {
   EventType,
+  GameEvent,
   ManualBoxScoreEntry,
   Quarter,
+  QuarterEndMarkers,
   UserSettings,
 } from '../types/basketball';
 
@@ -351,3 +353,68 @@ export const EVENT_TYPE_LABELS: Record<EventType, { short: string; label: string
 };
 
 export const QUARTERS: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2'];
+
+export function sanitizeQuarterEndMarkers(raw: unknown): QuarterEndMarkers {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const out: QuarterEndMarkers = {};
+  for (const q of QUARTERS) {
+    const val = obj[q];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[q] = Math.max(0, Math.min(LIMITS.TIMESTAMP_MAX_SEC, Math.round(val)));
+    }
+  }
+  return out;
+}
+
+export function hasQuarterEndMarkers(
+  markers?: QuarterEndMarkers | null
+): boolean {
+  if (!markers) return false;
+  return QUARTERS.some(
+    (q) => typeof markers[q] === 'number' && Number.isFinite(markers[q])
+  );
+}
+
+export function resolveQuarterForTimestamp(
+  timestampSec: number,
+  markers?: QuarterEndMarkers | null
+): Quarter | null {
+  if (!markers) return null;
+  const entries: Array<{ quarter: Quarter; endSec: number }> = [];
+  for (const q of QUARTERS) {
+    const val = markers[q];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      entries.push({ quarter: q, endSec: val });
+    }
+  }
+  if (entries.length === 0) return null;
+
+  // Sort by timestamp ascending (and canonical quarter order on ties) so resolution stays consistent
+  entries.sort(
+    (a, b) =>
+      a.endSec - b.endSec ||
+      QUARTERS.indexOf(a.quarter) - QUARTERS.indexOf(b.quarter)
+  );
+
+  for (const entry of entries) {
+    if (timestampSec <= entry.endSec) {
+      return entry.quarter;
+    }
+  }
+
+  const lastQuarter = entries[entries.length - 1].quarter;
+  const lastIdx = QUARTERS.indexOf(lastQuarter);
+  return QUARTERS[Math.min(QUARTERS.length - 1, lastIdx + 1)];
+}
+
+export function applyQuarterEndMarkersToEvents(
+  events: GameEvent[],
+  markers?: QuarterEndMarkers | null
+): GameEvent[] {
+  if (!hasQuarterEndMarkers(markers)) return events;
+  return events.map((ev) => {
+    const autoQ = resolveQuarterForTimestamp(ev.timestampSec, markers);
+    return autoQ && autoQ !== ev.quarter ? { ...ev, quarter: autoQ } : ev;
+  });
+}

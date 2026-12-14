@@ -232,6 +232,17 @@ service cloud.firestore {
           && entry.customCounts is map && entry.customCounts.size() <= 50;
       }
 
+      function isValidQuarterEndMarkers(markers) {
+        return markers is map
+          && markers.keys().hasOnly(['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2'])
+          && (!('Q1' in markers) || (markers.Q1 is number && markers.Q1 >= 0 && markers.Q1 <= 36000))
+          && (!('Q2' in markers) || (markers.Q2 is number && markers.Q2 >= 0 && markers.Q2 <= 36000))
+          && (!('Q3' in markers) || (markers.Q3 is number && markers.Q3 >= 0 && markers.Q3 <= 36000))
+          && (!('Q4' in markers) || (markers.Q4 is number && markers.Q4 >= 0 && markers.Q4 <= 36000))
+          && (!('OT1' in markers) || (markers.OT1 is number && markers.OT1 >= 0 && markers.OT1 <= 36000))
+          && (!('OT2' in markers) || (markers.OT2 is number && markers.OT2 >= 0 && markers.OT2 <= 36000));
+      }
+
       function isValidGame(data) {
         return data.keys().hasAll([
             'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
@@ -244,7 +255,7 @@ service cloud.firestore {
             'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
             'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
             'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
-            'createdAt', 'updatedAt'
+            'quarterEndMarkers', 'createdAt', 'updatedAt'
           ])
           && data.ownerId == request.auth.uid
           && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
@@ -274,6 +285,7 @@ service cloud.firestore {
             && data.manualAwayBoxScore.size() <= 30
             && (data.manualAwayBoxScore.size() == 0 || isValidManualBoxEntry(data.manualAwayBoxScore[0]))
           ))
+          && (!('quarterEndMarkers' in data) || isValidQuarterEndMarkers(data.quarterEndMarkers))
           && data.createdAt is timestamp
           && data.updatedAt is timestamp;
       }
@@ -294,7 +306,8 @@ service cloud.firestore {
           'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
           'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
           'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-          'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore', 'updatedAt'
+          'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+          'quarterEndMarkers', 'updatedAt'
         ]);
       allow delete: if isSignedIn() && isValidId(gameId) && resource.data.ownerId == request.auth.uid;
 

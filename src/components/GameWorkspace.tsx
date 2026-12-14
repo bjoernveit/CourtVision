@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Edit3, Film, Settings2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Edit3, Film, Settings2 } from 'lucide-react';
 import type {
   CustomStat,
   CustomStatCategory,
@@ -11,6 +11,7 @@ import type {
   Player,
   PlayOutcome,
   Quarter,
+  QuarterEndMarkers,
   ShotClassification,
   TeamSide,
   UserSettings,
@@ -22,7 +23,12 @@ import {
   type PlayStatsRow,
 } from '../lib/stats';
 import {
+  hasQuarterEndMarkers,
+  resolveQuarterForTimestamp,
+} from '../lib/validation';
+import {
   YouTubePlayer,
+  type LiveVideoScore,
   type YouTubePlayerHandle,
 } from './YouTubePlayer';
 import { InteractiveTimeline } from './InteractiveTimeline';
@@ -32,6 +38,7 @@ import { EventTimelineList } from './EventTimelineList';
 import { BoxScoreTable } from './BoxScoreTable';
 import { ManualBoxScoreEditor } from './ManualBoxScoreEditor';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
+import { ScoringProgressionChart } from './ScoringProgressionChart';
 
 interface GameWorkspaceProps {
   game: Game;
@@ -106,6 +113,7 @@ interface GameWorkspaceProps {
     manualHomeBoxScore?: ManualBoxScoreEntry[];
     manualAwayBoxScore?: ManualBoxScoreEntry[];
   }) => Promise<void>;
+  onUpdateQuarterEndMarkers?: (markers: QuarterEndMarkers) => Promise<void>;
 }
 
 const DEFAULT_FILTER: EventFilterState = {
@@ -139,6 +147,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   onAddPlayTag,
   onAddTurnoverReason,
   onUpdateManualBoxScore,
+  onUpdateQuarterEndMarkers,
 }) => {
   const playerRef = useRef<YouTubePlayerHandle | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -157,7 +166,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   } | null>(null);
   const [followUp, setFollowUp] = useState<FollowUpPrompt | null>(null);
   const [filter, setFilter] = useState<EventFilterState>(DEFAULT_FILTER);
-  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline'>('both');
+  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline' | 'scoreflow'>('both');
   const [editingManualBoxScore, setEditingManualBoxScore] = useState<boolean>(() =>
     Boolean(
       game.manualBoxScore &&
@@ -166,6 +175,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     )
   );
   const [togglingManualMode, setTogglingManualMode] = useState(false);
+  const [manualModeError, setManualModeError] = useState('');
 
   const preRollSecRef = useRef(preRollSec);
   preRollSecRef.current = preRollSec;
@@ -187,6 +197,22 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   onCreateEventRef.current = onCreateEvent;
   const onUpdateEventRef = useRef(onUpdateEvent);
   onUpdateEventRef.current = onUpdateEvent;
+
+  const hasAutoQuarters = useMemo(
+    () => hasQuarterEndMarkers(game.quarterEndMarkers),
+    [game.quarterEndMarkers]
+  );
+
+  const autoQuarterForCurrentTime = useMemo(
+    () => resolveQuarterForTimestamp(currentTime, game.quarterEndMarkers),
+    [currentTime, game.quarterEndMarkers]
+  );
+
+  useEffect(() => {
+    if (autoQuarterForCurrentTime) {
+      setQuarter(autoQuarterForCurrentTime);
+    }
+  }, [autoQuarterForCurrentTime]);
 
   useEffect(() => {
     setPreRollSec(settings.defaultPreRollSec);
@@ -282,12 +308,62 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     [events, filter, playersById]
   );
 
+  const liveVideoScore: LiveVideoScore | null = useMemo(() => {
+    if (game.manualBoxScore) return null;
+    const activeQuarter = autoQuarterForCurrentTime ?? quarter;
+    let homeScore = 0;
+    let awayScore = 0;
+    let quarterHomeScore = 0;
+    let quarterAwayScore = 0;
+
+    for (const ev of events) {
+      if (ev.timestampSec > currentTime) continue;
+      if (ev.teamSide !== 'home' && ev.teamSide !== 'away') continue;
+      let pts = 0;
+      if (ev.eventType === 'shot_made_2') pts = 2;
+      else if (ev.eventType === 'shot_made_3') pts = 3;
+      else if (ev.eventType === 'ft_made') pts = 1;
+      if (pts === 0) continue;
+
+      if (ev.teamSide === 'home') homeScore += pts;
+      else awayScore += pts;
+
+      if (ev.quarter === activeQuarter) {
+        if (ev.teamSide === 'home') quarterHomeScore += pts;
+        else quarterAwayScore += pts;
+      }
+    }
+
+    return {
+      homeTeamName: game.homeTeamName,
+      awayTeamName: game.awayTeamName,
+      homeTeamColor: game.homeTeamColor,
+      awayTeamColor: game.awayTeamColor,
+      homeScore,
+      awayScore,
+      quarter: activeQuarter,
+      quarterHomeScore,
+      quarterAwayScore,
+    };
+  }, [
+    game.manualBoxScore,
+    game.homeTeamName,
+    game.awayTeamName,
+    game.homeTeamColor,
+    game.awayTeamColor,
+    events,
+    currentTime,
+    autoQuarterForCurrentTime,
+    quarter,
+  ]);
+
   const handleToggleManualBoxScore = async (enable: boolean) => {
     if (!onUpdateManualBoxScore || togglingManualMode) return;
     if (Boolean(game.manualBoxScore) === enable) {
       if (enable) setEditingManualBoxScore(true);
       return;
     }
+    setManualModeError('');
     setTogglingManualMode(true);
     try {
       await onUpdateManualBoxScore({ manualBoxScore: enable });
@@ -299,6 +375,12 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
       } else {
         setEditingManualBoxScore(false);
       }
+    } catch (err) {
+      setManualModeError(
+        err instanceof Error
+          ? err.message
+          : 'Box-Score-Modus konnte nicht umgeschaltet werden.'
+      );
     } finally {
       setTogglingManualMode(false);
     }
@@ -359,6 +441,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           ? Math.max(0, Math.round(params.timestampSec))
           : Math.max(0, Math.round(liveTime + (params.timestampOffsetSec || 0)));
       const currentGame = gameRef.current;
+      const effectiveQuarter =
+        resolveQuarterForTimestamp(ts, currentGame.quarterEndMarkers) ??
+        quarterRef.current;
       const teamId =
         params.teamSide === 'home'
           ? currentGame.homeTeamId
@@ -368,7 +453,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
 
       const created = await onCreateEventRef.current({
         timestampSec: ts,
-        quarter: quarterRef.current,
+        quarter: effectiveQuarter,
         teamSide: params.teamSide,
         teamId,
         playerId: params.playerId,
@@ -396,7 +481,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           ) || 'Offensiv-Foul';
         await onCreateEventRef.current({
           timestampSec: ts,
-          quarter: quarterRef.current,
+          quarter: effectiveQuarter,
           teamSide: params.teamSide,
           teamId,
           playerId: params.playerId,
@@ -565,46 +650,96 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Live Scoreboard */}
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2">
-            <div className="text-right">
-              <div className="text-xs text-slate-400 flex items-center justify-end gap-1.5">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: game.homeTeamColor }}
-                />
-                <span className="font-medium text-slate-200">{game.homeTeamName}</span>
-              </div>
-            </div>
-            <div className="font-mono tabular-nums text-2xl font-bold text-slate-100 px-2">
-              {homeBox.score}
-              <span className="text-slate-600 mx-1.5">:</span>
-              {awayBox.score}
-            </div>
-            <div className="text-left">
-              <div className="text-xs text-slate-400 flex items-center gap-1.5">
-                <span className="font-medium text-slate-200">{game.awayTeamName}</span>
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: game.awayTeamColor }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Quarter Splits */}
-          <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
-            {(['Q1', 'Q2', 'Q3', 'Q4'] as Quarter[]).map((q) => (
-              <div key={q} className="text-center px-1.5">
-                <div className="text-slate-500">{q}</div>
-                <div className="text-slate-200">
-                  {game.manualBoxScore && !hasQuarterScoringEvents
-                    ? '–:–'
-                    : `${quarterScores[q].home}:${quarterScores[q].away}`}
+        {/* Live Scoreboard & Quarter Splits */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 flex flex-wrap items-center gap-3 sm:gap-4">
+            {/* Total Game Score */}
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className="text-right min-w-0">
+                <div className="text-xs text-slate-400 flex items-center justify-end gap-1.5">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: game.homeTeamColor }}
+                  />
+                  <span className="font-medium text-slate-200 truncate max-w-[120px] sm:max-w-[160px]">
+                    {game.homeTeamName}
+                  </span>
                 </div>
               </div>
-            ))}
+              <div className="font-mono tabular-nums text-2xl font-bold text-slate-100 px-1.5 whitespace-nowrap">
+                {homeBox.score}
+                <span className="text-slate-600 mx-1.5">:</span>
+                {awayBox.score}
+              </div>
+              <div className="text-left min-w-0">
+                <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                  <span className="font-medium text-slate-200 truncate max-w-[120px] sm:max-w-[160px]">
+                    {game.awayTeamName}
+                  </span>
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: game.awayTeamColor }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Quarter Splits (always visible) */}
+            <div
+              className="flex items-center gap-2.5 sm:gap-3 pt-2 sm:pt-0 sm:pl-4 border-t sm:border-t-0 sm:border-l border-slate-800 w-full sm:w-auto justify-between sm:justify-start font-mono tabular-nums"
+              title={
+                game.manualBoxScore && !hasQuarterScoringEvents
+                  ? 'Manueller Box Score ohne Viertel-Timeline-Daten'
+                  : 'Punkte je Viertel (Heim:Gast)'
+              }
+            >
+              {(
+                [
+                  'Q1',
+                  'Q2',
+                  'Q3',
+                  'Q4',
+                  ...(quarterScores.OT1.home > 0 ||
+                  quarterScores.OT1.away > 0 ||
+                  quarter === 'OT1'
+                    ? (['OT1'] as Quarter[])
+                    : []),
+                  ...(quarterScores.OT2.home > 0 ||
+                  quarterScores.OT2.away > 0 ||
+                  quarter === 'OT2'
+                    ? (['OT2'] as Quarter[])
+                    : []),
+                ] as Quarter[]
+              ).map((q) => {
+                const qs = quarterScores[q];
+                const hasPoints = qs.home > 0 || qs.away > 0;
+                const isActiveQuarter = quarter === q;
+                return (
+                  <div key={q} className="text-center px-1 whitespace-nowrap">
+                    <div
+                      className={`text-[10px] leading-tight ${
+                        isActiveQuarter ? 'text-orange-400 font-semibold' : 'text-slate-500'
+                      }`}
+                    >
+                      {q}
+                    </div>
+                    <div
+                      className={`text-xs font-semibold leading-tight mt-0.5 ${
+                        game.manualBoxScore && !hasQuarterScoringEvents
+                          ? 'text-slate-500'
+                          : hasPoints
+                          ? 'text-slate-100'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {game.manualBoxScore && !hasQuarterScoringEvents
+                        ? '–:–'
+                        : `${qs.home}:${qs.away}`}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <button
@@ -639,6 +774,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                     initialFocus.gameId === game.id &&
                     initialFocus.timestampSec !== undefined
                 )}
+                liveScore={liveVideoScore}
                 onTimeUpdate={handleTimeUpdate}
               />
 
@@ -650,6 +786,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 duration={duration}
                 activeEventId={activeEventId}
                 preRollSec={preRollSec}
+                quarterEndMarkers={game.quarterEndMarkers}
+                onUpdateQuarterEndMarkers={onUpdateQuarterEndMarkers}
                 onPreRollChange={setPreRollSec}
                 onSeek={handleSeek}
                 onSelectEvent={handleSelectEvent}
@@ -691,6 +829,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             enableFollowUpPrompts={settings.enableFollowUpPrompts}
             currentTime={currentTime}
             quarter={quarter}
+            autoQuarterActive={hasAutoQuarters}
             onQuarterChange={setQuarter}
             teamSide={teamSide}
             onTeamSideChange={setTeamSide}
@@ -713,13 +852,13 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
 
       {/* Lower Section: Zeitliste & Shot Chart unter dem Video */}
       <div className="space-y-4">
-        {/* View Toggle for Shot Chart / Play-by-Play */}
+        {/* View Toggle for Shot Chart / Play-by-Play / Score Progression */}
         <div className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 overflow-x-auto">
             <button
               type="button"
               onClick={() => setRightTab('both')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 rightTab === 'both'
                   ? 'bg-slate-800 text-white'
                   : 'text-slate-400 hover:text-slate-200'
@@ -730,7 +869,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setRightTab('shotchart')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 rightTab === 'shotchart'
                   ? 'bg-slate-800 text-white'
                   : 'text-slate-400 hover:text-slate-200'
@@ -741,7 +880,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setRightTab('timeline')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 rightTab === 'timeline'
                   ? 'bg-slate-800 text-white'
                   : 'text-slate-400 hover:text-slate-200'
@@ -749,9 +888,20 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             >
               Nur Zeitliste
             </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('scoreflow')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                rightTab === 'scoreflow'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Punkteverlauf
+            </button>
           </div>
           {loadingEvents && (
-            <span className="text-xs text-slate-400 pr-2">Lade Aktionen...</span>
+            <span className="text-xs text-slate-400 pr-2 whitespace-nowrap">Lade Aktionen...</span>
           )}
         </div>
 
@@ -810,6 +960,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 turnoverReasons={settings.turnoverReasons}
                 filter={filter}
                 activeEventId={activeEventId}
+                currentTime={currentTime}
+                hasVideo={Boolean(game.youtubeVideoId)}
+                currentQuarter={autoQuarterForCurrentTime ?? quarter}
                 onFilterChange={setFilter}
                 onResetFilter={handleResetFilter}
                 onSelectEvent={handleSelectEvent}
@@ -875,11 +1028,28 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             turnoverReasons={settings.turnoverReasons}
             filter={filter}
             activeEventId={activeEventId}
+            currentTime={currentTime}
+            hasVideo={Boolean(game.youtubeVideoId)}
+            currentQuarter={autoQuarterForCurrentTime ?? quarter}
             onFilterChange={setFilter}
             onResetFilter={handleResetFilter}
             onSelectEvent={handleSelectEvent}
             onUpdateEvent={onUpdateEvent}
             onDeleteEvent={onDeleteEvent}
+          />
+        )}
+
+        {rightTab === 'scoreflow' && (
+          <ScoringProgressionChart
+            game={game}
+            events={events}
+            filteredEvents={filteredEvents}
+            playersById={playersById}
+            currentTime={currentTime}
+            duration={duration}
+            activeEventId={activeEventId}
+            hasVideo={Boolean(game.youtubeVideoId)}
+            onSelectEvent={handleSelectEvent}
           />
         )}
       </div>
@@ -942,6 +1112,13 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             </div>
           )}
         </div>
+
+        {manualModeError && (
+          <div className="bg-rose-500/10 border border-rose-500/40 rounded-lg px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="break-all">{manualModeError}</span>
+          </div>
+        )}
 
         {game.manualBoxScore && editingManualBoxScore ? (
           <ManualBoxScoreEditor

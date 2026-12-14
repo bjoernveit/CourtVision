@@ -321,6 +321,10 @@
         "manualAwayBoxScore": {
           "type": "array"
         },
+        "quarterEndMarkers": {
+          "type": "object",
+          "description": "Optional video timestamps (in seconds) marking the end of each quarter for automatic quarter assignment."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
