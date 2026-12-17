@@ -8,6 +8,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -27,11 +28,15 @@ import type {
   ShotClassification,
   Team,
   TeamSide,
+  TimelineOfficialStatsMap,
+  TimelineOfficialStatValue,
   TrackingMode,
   UserSettings,
 } from '../types/basketball';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
+  clampMinutesSec,
+  clampPlusMinus,
   DEFAULT_SHOT_CLASSIFICATIONS,
   DEFAULT_USER_SETTINGS,
   extractYouTubeVideoId,
@@ -575,48 +580,625 @@ export async function saveGame(
   }
 }
 
+let lastManualBoxRuleDiagnosis = '';
+
+export function getLastManualBoxRuleDiagnosis(): string {
+  return lastManualBoxRuleDiagnosis;
+}
+
+const GAME_ALLOWED_KEYS = new Set([
+  'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+  'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+  'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+  'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+  'quarterEndMarkers', 'createdAt', 'updatedAt',
+]);
+
+const GAME_REQUIRED_KEYS = [
+  'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+  'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+  'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+  'notes', 'createdAt', 'updatedAt',
+];
+
+const MANUAL_ENTRY_KEYS = [
+  'rowKey', 'playerId', 'displayName', 'jerseyNumber', 'position', 'isTeamRow',
+  'minutesSec', 'plusMinus',
+  'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
+  'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd', 'customCounts',
+];
+
+const MANUAL_ENTRY_KEY_SET = new Set(MANUAL_ENTRY_KEYS);
+
+const GAME_UPDATE_ALLOWED_AFFECTED_KEYS = new Set([
+  'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+  'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+  'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+  'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+  'quarterEndMarkers', 'updatedAt',
+]);
+
+function isValidQuarterMarkersForRule(val: unknown): boolean {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const obj = val as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (!['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2'].includes(k)) return false;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 36000) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function diagnoseManualEntryRuleIssues(
+  label: string,
+  entry: unknown
+): string[] {
+  const out: string[] = [];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return [`${label}[0] ist kein Map-Objekt`];
+  }
+  const e = entry as Record<string, unknown>;
+  const keys = Object.keys(e);
+  for (const k of MANUAL_ENTRY_KEYS) {
+    if (!(k in e)) out.push(`${label}[0] fehlt Key ${k}`);
+  }
+  for (const k of keys) {
+    if (!MANUAL_ENTRY_KEY_SET.has(k)) out.push(`${label}[0] unerlaubter Key ${k}`);
+  }
+  if (typeof e.rowKey !== 'string' || e.rowKey.length < 1 || e.rowKey.length > 128) {
+    out.push(`${label}[0].rowKey ungültig`);
+  }
+  if (e.playerId !== null && (typeof e.playerId !== 'string' || e.playerId.length > 128)) {
+    out.push(`${label}[0].playerId ungültig (${String(e.playerId)})`);
+  }
+  if (typeof e.displayName !== 'string' || e.displayName.length < 1 || e.displayName.length > 80) {
+    out.push(`${label}[0].displayName ungültig`);
+  }
+  if (typeof e.jerseyNumber !== 'string' || e.jerseyNumber.length > 6) {
+    out.push(`${label}[0].jerseyNumber ungültig`);
+  }
+  if (typeof e.position !== 'string' || e.position.length > 10) {
+    out.push(`${label}[0].position ungültig`);
+  }
+  if (typeof e.isTeamRow !== 'boolean') {
+    out.push(`${label}[0].isTeamRow ungültig`);
+  }
+  const checkNum = (name: string, min: number, max: number) => {
+    const val = e[name];
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max) {
+      out.push(`${label}[0].${name} ungültig (${String(val)})`);
+    }
+  };
+  checkNum('fg2m', 0, 200);
+  checkNum('fg2a', typeof e.fg2m === 'number' ? e.fg2m : 0, 300);
+  checkNum('fg3m', 0, 200);
+  checkNum('fg3a', typeof e.fg3m === 'number' ? e.fg3m : 0, 300);
+  checkNum('ftm', 0, 200);
+  checkNum('fta', typeof e.ftm === 'number' ? e.ftm : 0, 300);
+  for (const k of ['oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd']) {
+    checkNum(k, 0, 200);
+  }
+  if (
+    !e.customCounts ||
+    typeof e.customCounts !== 'object' ||
+    Array.isArray(e.customCounts) ||
+    Object.keys(e.customCounts).length > 50
+  ) {
+    out.push(`${label}[0].customCounts ungültig`);
+  }
+  return out;
+}
+
+function diagnoseGameUpdateRuleIssues(
+  gameId: string,
+  existing: Record<string, unknown>,
+  merged: Record<string, unknown>,
+  clean: Record<string, unknown>,
+  uid: string
+): string[] {
+  const issues: string[] = [];
+  if (!uid) issues.push('auth.uid fehlt');
+  if (!auth.currentUser?.emailVerified) issues.push('email_verified != true');
+  if (!LIMITS.ID_PATTERN.test(gameId) || gameId.length < 1 || gameId.length > 128) {
+    issues.push(`gameId ungültig (${gameId})`);
+  }
+  if (existing.ownerId !== uid) issues.push(`ownerId mismatch (${String(existing.ownerId)})`);
+
+  for (const k of GAME_REQUIRED_KEYS) {
+    if (!(k in merged)) issues.push(`Fehlendes Pflichtfeld: ${k}`);
+  }
+  for (const k of Object.keys(merged)) {
+    if (!GAME_ALLOWED_KEYS.has(k)) issues.push(`Unerlaubtes Feld auf Spieldokument: ${k}`);
+  }
+  for (const k of Object.keys(clean)) {
+    if (!GAME_UPDATE_ALLOWED_AFFECTED_KEYS.has(k)) {
+      issues.push(`Unerlaubter Update-Key: ${k}`);
+    }
+  }
+  if (typeof merged.title !== 'string' || merged.title.length < 1 || merged.title.length > 120) {
+    issues.push(`title ungültig (len=${typeof merged.title === 'string' ? merged.title.length : typeof merged.title})`);
+  }
+  if (typeof merged.date !== 'string' || merged.date.length < 1 || merged.date.length > 20) {
+    issues.push(`date ungültig`);
+  }
+  if (typeof merged.competition !== 'string' || merged.competition.length > 60) {
+    issues.push(`competition ungültig`);
+  }
+  if (typeof merged.youtubeUrl !== 'string' || merged.youtubeUrl.length > 300) {
+    issues.push(`youtubeUrl ungültig`);
+  }
+  if (typeof merged.youtubeVideoId !== 'string' || merged.youtubeVideoId.length > 32) {
+    issues.push(`youtubeVideoId ungültig`);
+  }
+  if (typeof merged.homeTeamId !== 'string' || merged.homeTeamId.length > 128) {
+    issues.push(`homeTeamId ungültig`);
+  }
+  if (typeof merged.homeTeamName !== 'string' || merged.homeTeamName.length < 1 || merged.homeTeamName.length > 80) {
+    issues.push(`homeTeamName ungültig`);
+  }
+  if (typeof merged.homeTeamColor !== 'string' || merged.homeTeamColor.length !== 7) {
+    issues.push(`homeTeamColor ungültig (${String(merged.homeTeamColor)})`);
+  }
+  if (merged.homeTrackingMode !== 'players' && merged.homeTrackingMode !== 'team_only') {
+    issues.push(`homeTrackingMode ungültig (${String(merged.homeTrackingMode)})`);
+  }
+  if (!Array.isArray(merged.homePlayerIds) || merged.homePlayerIds.length > 30) {
+    issues.push(`homePlayerIds ungültig (len=${Array.isArray(merged.homePlayerIds) ? merged.homePlayerIds.length : typeof merged.homePlayerIds})`);
+  }
+  if (typeof merged.awayTeamId !== 'string' || merged.awayTeamId.length > 128) {
+    issues.push(`awayTeamId ungültig`);
+  }
+  if (typeof merged.awayTeamName !== 'string' || merged.awayTeamName.length < 1 || merged.awayTeamName.length > 80) {
+    issues.push(`awayTeamName ungültig`);
+  }
+  if (typeof merged.awayTeamColor !== 'string' || merged.awayTeamColor.length !== 7) {
+    issues.push(`awayTeamColor ungültig (${String(merged.awayTeamColor)})`);
+  }
+  if (merged.awayTrackingMode !== 'players' && merged.awayTrackingMode !== 'team_only') {
+    issues.push(`awayTrackingMode ungültig (${String(merged.awayTrackingMode)})`);
+  }
+  if (!Array.isArray(merged.awayPlayerIds) || merged.awayPlayerIds.length > 30) {
+    issues.push(`awayPlayerIds ungültig (len=${Array.isArray(merged.awayPlayerIds) ? merged.awayPlayerIds.length : typeof merged.awayPlayerIds})`);
+  }
+  if (typeof merged.notes !== 'string' || merged.notes.length > 1000) {
+    issues.push(`notes ungültig`);
+  }
+  if (
+    merged.manualBoxScore !== undefined &&
+    merged.manualBoxScore !== null &&
+    typeof merged.manualBoxScore !== 'boolean'
+  ) {
+    issues.push(`manualBoxScore ungültig (${typeof merged.manualBoxScore})`);
+  }
+  const checkManualArr = (label: string, arr: unknown) => {
+    if (arr === undefined || arr === null) return;
+    if (!Array.isArray(arr) || arr.length > 30) {
+      issues.push(`${label} kein gültiges Array <= 30`);
+      return;
+    }
+    if (arr.length > 0) {
+      issues.push(...diagnoseManualEntryRuleIssues(label, arr[0]));
+    }
+  };
+  checkManualArr('manualHomeBoxScore', merged.manualHomeBoxScore);
+  checkManualArr('manualAwayBoxScore', merged.manualAwayBoxScore);
+  if (merged.quarterEndMarkers !== undefined && merged.quarterEndMarkers !== null) {
+    if (!isValidQuarterMarkersForRule(merged.quarterEndMarkers)) {
+      issues.push(`quarterEndMarkers ungültig (${JSON.stringify(merged.quarterEndMarkers)})`);
+    }
+  }
+  if (!(existing.createdAt instanceof Timestamp)) {
+    const createdAt = existing.createdAt as { seconds?: unknown } | null | undefined;
+    issues.push(
+      `createdAt ist kein Firestore Timestamp (instance=${existing.createdAt?.constructor?.name ?? typeof existing.createdAt}, hasSeconds=${typeof createdAt?.seconds})`
+    );
+  }
+  return issues;
+}
+
+export async function fetchManualBoxEntries(
+  uid: string,
+  gameId: string
+): Promise<{
+  home: ManualBoxScoreEntry[];
+  away: ManualBoxScoreEntry[];
+  hasEntries: boolean;
+}> {
+  const path = `games/${gameId}/manualBoxEntries`;
+  try {
+    const q = query(
+      collection(db, 'games', gameId, 'manualBoxEntries'),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return { home: [], away: [], hasEntries: false };
+    }
+    const homeRaw: Array<{ sortOrder: number; entry: ManualBoxScoreEntry }> = [];
+    const awayRaw: Array<{ sortOrder: number; entry: ManualBoxScoreEntry }> = [];
+
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const side = data.side === 'away' ? 'away' : 'home';
+      const sortOrder = typeof data.sortOrder === 'number' ? data.sortOrder : 0;
+      const [sanitized] = sanitizeManualBoxScoreEntries([data]);
+      if (!sanitized) continue;
+      if (side === 'away') awayRaw.push({ sortOrder, entry: sanitized });
+      else homeRaw.push({ sortOrder, entry: sanitized });
+    }
+
+    homeRaw.sort((a, b) => a.sortOrder - b.sortOrder);
+    awayRaw.sort((a, b) => a.sortOrder - b.sortOrder);
+
+    return {
+      home: homeRaw.map((x) => x.entry),
+      away: awayRaw.map((x) => x.entry),
+      hasEntries: homeRaw.length > 0 || awayRaw.length > 0,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchTimelineOfficialStats(
+  uid: string,
+  gameId: string
+): Promise<TimelineOfficialStatsMap | null> {
+  const path = `games/${gameId}/timelineOfficialStats`;
+  try {
+    const q = query(
+      collection(db, 'games', gameId, 'timelineOfficialStats'),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    const result: TimelineOfficialStatsMap = { home: {}, away: {} };
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const side = data.side === 'away' ? 'away' : 'home';
+      const rowKey = sanitizeString(String(data.rowKey ?? ''), 128);
+      if (!rowKey) continue;
+      result[side][rowKey] = {
+        minutesSec: clampMinutesSec(data.minutesSec),
+        plusMinus: clampPlusMinus(data.plusMinus),
+      };
+    }
+    return result;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveTimelineOfficialStats(
+  uid: string,
+  gameId: string,
+  stats: TimelineOfficialStatsMap
+): Promise<TimelineOfficialStatsMap> {
+  const path = `games/${gameId}/timelineOfficialStats`;
+  const cleanMap: TimelineOfficialStatsMap = { home: {}, away: {} };
+
+  for (const side of ['home', 'away'] as const) {
+    let count = 0;
+    for (const [rawKey, val] of Object.entries(stats[side] || {})) {
+      if (count >= 30) break;
+      const rowKey = sanitizeString(rawKey, 128);
+      if (!rowKey) continue;
+      const minutesSec = clampMinutesSec(val?.minutesSec);
+      const plusMinus = clampPlusMinus(val?.plusMinus);
+      if (minutesSec > 0 || plusMinus !== 0) {
+        cleanMap[side][rowKey] = { minutesSec, plusMinus };
+        count += 1;
+      }
+    }
+  }
+
+  try {
+    const existingSnap = await getDocs(
+      query(
+        collection(db, 'games', gameId, 'timelineOfficialStats'),
+        where('ownerId', '==', uid),
+        limit(100)
+      )
+    );
+    const batch = writeBatch(db);
+    const ts = serverTimestamp();
+
+    for (const existingDoc of existingSnap.docs) {
+      batch.delete(existingDoc.ref);
+    }
+
+    for (const side of ['home', 'away'] as const) {
+      let idx = 0;
+      for (const [rowKey, val] of Object.entries(cleanMap[side])) {
+        const entryId = generateSafeId(`tstat_${side === 'home' ? 'h' : 'a'}${idx}`);
+        const playerId = rowKey.startsWith('team_') ? '' : rowKey;
+        batch.set(doc(db, 'games', gameId, 'timelineOfficialStats', entryId), {
+          ownerId: uid,
+          gameId,
+          side,
+          rowKey,
+          playerId,
+          minutesSec: val.minutesSec,
+          plusMinus: val.plusMinus,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+        idx += 1;
+      }
+    }
+
+    await batch.commit();
+    return cleanMap;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+async function repairAndUpdateGameDoc(
+  gameId: string,
+  clean: Record<string, unknown>
+): Promise<void> {
+  const path = `games/${gameId}`;
+  try {
+    await updateDoc(doc(db, 'games', gameId), clean);
+  } catch (err) {
+    try {
+      const snap = await getDoc(doc(db, 'games', gameId));
+      if (snap.exists()) {
+        const existing = snap.data() as Record<string, unknown>;
+        const repair: Record<string, unknown> = {};
+        if (typeof existing.title !== 'string' || existing.title.length < 1) {
+          repair.title = 'Basketball Spiel';
+        } else if (existing.title.length > 120) {
+          repair.title = existing.title.slice(0, 120);
+        }
+        if (typeof existing.date !== 'string' || existing.date.length < 1) {
+          repair.date = new Date().toISOString().slice(0, 10);
+        } else if (existing.date.length > 20) {
+          repair.date = existing.date.slice(0, 20);
+        }
+        if (typeof existing.competition !== 'string') repair.competition = '';
+        else if (existing.competition.length > 60) repair.competition = existing.competition.slice(0, 60);
+        if (typeof existing.youtubeUrl !== 'string') repair.youtubeUrl = '';
+        else if (existing.youtubeUrl.length > 300) repair.youtubeUrl = existing.youtubeUrl.slice(0, 300);
+        if (typeof existing.youtubeVideoId !== 'string') repair.youtubeVideoId = '';
+        else if (existing.youtubeVideoId.length > 32) repair.youtubeVideoId = existing.youtubeVideoId.slice(0, 32);
+        if (typeof existing.homeTeamId !== 'string') repair.homeTeamId = '';
+        else if (existing.homeTeamId.length > 128) repair.homeTeamId = existing.homeTeamId.slice(0, 128);
+        if (typeof existing.homeTeamName !== 'string' || existing.homeTeamName.length < 1) {
+          repair.homeTeamName = 'Heimteam';
+        } else if (existing.homeTeamName.length > 80) {
+          repair.homeTeamName = existing.homeTeamName.slice(0, 80);
+        }
+        if (typeof existing.awayTeamId !== 'string') repair.awayTeamId = '';
+        else if (existing.awayTeamId.length > 128) repair.awayTeamId = existing.awayTeamId.slice(0, 128);
+        if (typeof existing.awayTeamName !== 'string' || existing.awayTeamName.length < 1) {
+          repair.awayTeamName = 'Gastteam';
+        } else if (existing.awayTeamName.length > 80) {
+          repair.awayTeamName = existing.awayTeamName.slice(0, 80);
+        }
+        if (typeof existing.notes !== 'string') repair.notes = '';
+        else if (existing.notes.length > 1000) repair.notes = existing.notes.slice(0, 1000);
+        if (typeof existing.homeTeamColor !== 'string' || existing.homeTeamColor.length !== 7) {
+          repair.homeTeamColor = sanitizeHexColor(String(existing.homeTeamColor ?? ''), '#f97316');
+        }
+        if (typeof existing.awayTeamColor !== 'string' || existing.awayTeamColor.length !== 7) {
+          repair.awayTeamColor = sanitizeHexColor(String(existing.awayTeamColor ?? ''), '#38bdf8');
+        }
+        if (existing.homeTrackingMode !== 'players' && existing.homeTrackingMode !== 'team_only') {
+          repair.homeTrackingMode = 'players';
+        }
+        if (existing.awayTrackingMode !== 'players' && existing.awayTrackingMode !== 'team_only') {
+          repair.awayTrackingMode = 'team_only';
+        }
+        if (Array.isArray(existing.homePlayerIds) && existing.homePlayerIds.length > 30) {
+          repair.homePlayerIds = existing.homePlayerIds.slice(0, 30);
+        } else if (!Array.isArray(existing.homePlayerIds)) {
+          repair.homePlayerIds = [];
+        }
+        if (Array.isArray(existing.awayPlayerIds) && existing.awayPlayerIds.length > 30) {
+          repair.awayPlayerIds = existing.awayPlayerIds.slice(0, 30);
+        } else if (!Array.isArray(existing.awayPlayerIds)) {
+          repair.awayPlayerIds = [];
+        }
+        if (
+          existing.quarterEndMarkers !== undefined &&
+          existing.quarterEndMarkers !== null &&
+          !isValidQuarterMarkersForRule(existing.quarterEndMarkers)
+        ) {
+          repair.quarterEndMarkers = sanitizeQuarterEndMarkers(existing.quarterEndMarkers);
+        }
+
+        if (Object.keys(repair).length > 0) {
+          try {
+            await updateDoc(doc(db, 'games', gameId), { ...repair, ...clean });
+            return;
+          } catch {
+            // Fall through to diagnostics below
+          }
+        }
+
+        const merged = { ...existing, ...repair, ...clean };
+        const issues = diagnoseGameUpdateRuleIssues(
+          gameId,
+          existing,
+          merged,
+          { ...repair, ...clean },
+          auth.currentUser?.uid || ''
+        );
+        lastManualBoxRuleDiagnosis =
+          issues.length > 0
+            ? issues.join('; ')
+            : `Alle Standard-Checks ok (createdAtTs=${existing.createdAt instanceof Timestamp}, qMarkers=${JSON.stringify(merged.quarterEndMarkers ?? null)}, repair=${Object.keys(repair).join(',') || 'none'})`;
+        console.error('ManualBoxScore rule diagnosis:', lastManualBoxRuleDiagnosis);
+      } else {
+        lastManualBoxRuleDiagnosis = 'Spieldokument existiert nicht in Firestore.';
+      }
+    } catch (diagErr) {
+      lastManualBoxRuleDiagnosis = `Diagnose fehlgeschlagen: ${diagErr instanceof Error ? diagErr.message : String(diagErr)}`;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function updateGameManualBoxScore(
   gameId: string,
   updates: {
     manualBoxScore?: boolean;
     manualHomeBoxScore?: ManualBoxScoreEntry[];
     manualAwayBoxScore?: ManualBoxScoreEntry[];
+  },
+  options?: {
+    uid?: string;
+    currentManualBoxScore?: boolean;
   }
 ): Promise<{
   manualBoxScore?: boolean;
   manualHomeBoxScore?: ManualBoxScoreEntry[];
   manualAwayBoxScore?: ManualBoxScoreEntry[];
 }> {
-  const path = `games/${gameId}`;
-  const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  lastManualBoxRuleDiagnosis = '';
   const result: {
     manualBoxScore?: boolean;
     manualHomeBoxScore?: ManualBoxScoreEntry[];
     manualAwayBoxScore?: ManualBoxScoreEntry[];
   } = {};
 
-  if (updates.manualBoxScore !== undefined) {
-    const val = Boolean(updates.manualBoxScore);
-    clean.manualBoxScore = val;
-    result.manualBoxScore = val;
-  }
-  if (updates.manualHomeBoxScore !== undefined) {
-    const val = sanitizeManualBoxScoreEntries(updates.manualHomeBoxScore);
-    clean.manualHomeBoxScore = val;
-    result.manualHomeBoxScore = val;
-  }
-  if (updates.manualAwayBoxScore !== undefined) {
-    const val = sanitizeManualBoxScoreEntries(updates.manualAwayBoxScore);
-    clean.manualAwayBoxScore = val;
-    result.manualAwayBoxScore = val;
+  const hasEntriesUpdate =
+    updates.manualHomeBoxScore !== undefined ||
+    updates.manualAwayBoxScore !== undefined;
+
+  if (hasEntriesUpdate) {
+    const uid = options?.uid || auth.currentUser?.uid || '';
+    if (!uid) {
+      lastManualBoxRuleDiagnosis = 'Kein angemeldeter Benutzer (uid fehlt).';
+      handleFirestoreError(
+        new Error('Missing user authentication'),
+        OperationType.WRITE,
+        `games/${gameId}/manualBoxEntries`
+      );
+    }
+
+    const homeEntries =
+      updates.manualHomeBoxScore !== undefined
+        ? sanitizeManualBoxScoreEntries(updates.manualHomeBoxScore)
+        : undefined;
+    const awayEntries =
+      updates.manualAwayBoxScore !== undefined
+        ? sanitizeManualBoxScoreEntries(updates.manualAwayBoxScore)
+        : undefined;
+
+    if (homeEntries !== undefined) result.manualHomeBoxScore = homeEntries;
+    if (awayEntries !== undefined) result.manualAwayBoxScore = awayEntries;
+
+    const subPath = `games/${gameId}/manualBoxEntries`;
+    try {
+      const existingSnap = await getDocs(
+        query(
+          collection(db, 'games', gameId, 'manualBoxEntries'),
+          where('ownerId', '==', uid),
+          limit(100)
+        )
+      );
+
+      const batch = writeBatch(db);
+      const ts = serverTimestamp();
+
+      for (const existingDoc of existingSnap.docs) {
+        const dSide = existingDoc.data()?.side === 'away' ? 'away' : 'home';
+        if (
+          (dSide === 'home' && homeEntries !== undefined) ||
+          (dSide === 'away' && awayEntries !== undefined)
+        ) {
+          batch.delete(existingDoc.ref);
+        }
+      }
+
+      const writeSide = (
+        side: 'home' | 'away',
+        entries: ManualBoxScoreEntry[] | undefined
+      ) => {
+        if (!entries) return;
+        entries.forEach((entry, index) => {
+          const entryId = generateSafeId(`mbox_${side === 'home' ? 'h' : 'a'}${index}`);
+          batch.set(doc(db, 'games', gameId, 'manualBoxEntries', entryId), {
+            ownerId: uid,
+            gameId,
+            side,
+            sortOrder: index,
+            rowKey: entry.rowKey,
+            playerId: entry.playerId || '',
+            displayName: entry.displayName,
+            jerseyNumber: entry.jerseyNumber,
+            position: entry.position,
+            isTeamRow: entry.isTeamRow,
+            minutesSec: clampMinutesSec(entry.minutesSec),
+            plusMinus: clampPlusMinus(entry.plusMinus),
+            fg2m: entry.fg2m,
+            fg2a: entry.fg2a,
+            fg3m: entry.fg3m,
+            fg3a: entry.fg3a,
+            ftm: entry.ftm,
+            fta: entry.fta,
+            oreb: entry.oreb,
+            dreb: entry.dreb,
+            ast: entry.ast,
+            stl: entry.stl,
+            blk: entry.blk,
+            tov: entry.tov,
+            pf: entry.pf,
+            fd: entry.fd,
+            customCounts: entry.customCounts || {},
+            createdAt: ts,
+            updatedAt: ts,
+          });
+        });
+      };
+
+      writeSide('home', homeEntries);
+      writeSide('away', awayEntries);
+
+      await batch.commit();
+    } catch (err) {
+      lastManualBoxRuleDiagnosis = `Subcollection-Speicherung fehlgeschlagen (${subPath}): ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      handleFirestoreError(err, OperationType.WRITE, subPath);
+    }
+
+    if (updates.manualBoxScore !== undefined) {
+      const nextFlag = Boolean(updates.manualBoxScore);
+      result.manualBoxScore = nextFlag;
+      if (options?.currentManualBoxScore !== nextFlag) {
+        try {
+          await repairAndUpdateGameDoc(gameId, {
+            manualBoxScore: nextFlag,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (flagErr) {
+          // Box score entries are already persisted in manualBoxEntries subcollection;
+          // App.tsx also treats non-empty manualBoxEntries as active manual mode.
+          console.warn('Could not sync manualBoxScore flag on game doc:', flagErr);
+        }
+      }
+    }
+
+    return result;
   }
 
-  try {
-    await updateDoc(doc(db, 'games', gameId), clean);
-    return result;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+  if (updates.manualBoxScore !== undefined) {
+    const val = Boolean(updates.manualBoxScore);
+    result.manualBoxScore = val;
+    await repairAndUpdateGameDoc(gameId, {
+      manualBoxScore: val,
+      updatedAt: serverTimestamp(),
+    });
   }
+
+  return result;
 }
 
 export async function updateGameQuarterEndMarkers(

@@ -1,4 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Crosshair,
@@ -28,6 +36,7 @@ import {
   getShotZoneLabel,
   LIMITS,
   QUARTERS,
+  resolveQuarterForTimestamp,
 } from '../lib/validation';
 import { ShotChart } from './ShotChart';
 
@@ -35,6 +44,18 @@ export interface FollowUpPrompt {
   kind: 'assist' | 'rebound' | 'steal' | 'foul_drawn' | 'blocked_miss';
   parentEvent: GameEvent;
   shooterSide: 'home' | 'away';
+}
+
+export interface QuickTaggerHandle {
+  triggerShot: (made: boolean) => void;
+  triggerAction: (
+    eventType: EventType,
+    extra?: {
+      customStatId?: string;
+      customStatLabel?: string;
+      playOutcome?: PlayOutcome;
+    }
+  ) => void;
 }
 
 interface QuickTaggerProps {
@@ -76,6 +97,7 @@ interface QuickTaggerProps {
     note?: string;
     timestampOffsetSec?: number;
     timestampSec?: number;
+    quarter?: Quarter;
   }) => Promise<GameEvent | null>;
   onSetTurnoverReason?: (eventId: string, reason: string) => Promise<void>;
   onCreateCustomStat: (input: {
@@ -94,9 +116,11 @@ interface QuickTaggerProps {
   onSeedDefaultShotClassifications: () => Promise<void>;
   onAddPlayTag?: (tag: string) => Promise<void>;
   onAddTurnoverReason?: (reason: string) => Promise<void>;
+  fullscreenContainer?: HTMLElement | null;
 }
 
-export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
+export const QuickTagger = React.memo(
+  forwardRef<QuickTaggerHandle, QuickTaggerProps>(({
   game,
   playersById,
   customStats,
@@ -125,7 +149,8 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
   onSeedDefaultShotClassifications,
   onAddPlayTag,
   onAddTurnoverReason,
-}) => {
+  fullscreenContainer = null,
+}, ref) => {
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [selectedClassifications, setSelectedClassifications] = useState<string[]>([]);
   const [keepClassifications, setKeepClassifications] = useState(autoKeepShotClassifications);
@@ -138,15 +163,19 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     capturedTime: number;
   } | null>(null);
   const [blockedMissDraft, setBlockedMissDraft] = useState<{
+    shooterSide: 'home' | 'away';
     coords: { x: number; y: number } | null;
     isThree: boolean;
     playerId: string;
     isTeamStat: boolean;
+    classifications: string[];
   }>({
+    shooterSide: 'home',
     coords: null,
     isThree: false,
     playerId: '',
     isTeamStat: false,
+    classifications: [],
   });
   const [actionModal, setActionModal] = useState<{
     eventType: EventType;
@@ -165,6 +194,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     note: string;
   } | null>(null);
   const [modalCustomTagInput, setModalCustomTagInput] = useState('');
+  const [showModalShotClassCreator, setShowModalShotClassCreator] = useState(false);
 
   useEffect(() => {
     setKeepClassifications(autoKeepShotClassifications);
@@ -177,11 +207,14 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
           ? game.homeTrackingMode
           : game.awayTrackingMode;
       setBlockedMissDraft({
+        shooterSide: followUp.shooterSide,
         coords: null,
         isThree: false,
         playerId: '',
         isTeamStat: oppMode === 'team_only',
+        classifications: keepClassifications ? [...selectedClassifications] : [],
       });
+      setShowModalShotClassCreator(false);
     }
   }, [followUp, game.homeTrackingMode, game.awayTrackingMode]);
 
@@ -386,6 +419,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     clearPendingShotOnSubmit: boolean;
   }) => {
     setModalCustomTagInput('');
+    setShowModalShotClassCreator(false);
 
     setActionModal({
       eventType: params.eventType,
@@ -514,13 +548,31 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     await handleAction(type);
   };
 
+  const triggerShotRef = useRef(handleShotStart);
+  triggerShotRef.current = handleShotStart;
+  const triggerActionRef = useRef(handleAction);
+  triggerActionRef.current = handleAction;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      triggerShot: (made: boolean) => {
+        void triggerShotRef.current(made);
+      },
+      triggerAction: (eventType, extra) => {
+        void triggerActionRef.current(eventType, extra);
+      },
+    }),
+    []
+  );
+
   const handleConfirmBlockedMiss = async () => {
     if (!followUp || followUp.kind !== 'blocked_miss' || busy) return;
     if (!blockedMissDraft.isTeamStat && !blockedMissDraft.playerId) return;
     setBusy(true);
     try {
       await onLogEvent({
-        teamSide: followUp.shooterSide,
+        teamSide: blockedMissDraft.shooterSide,
         playerId: blockedMissDraft.isTeamStat ? '' : blockedMissDraft.playerId,
         isTeamStat: blockedMissDraft.isTeamStat,
         eventType: blockedMissDraft.isThree ? 'shot_miss_3' : 'shot_miss_2',
@@ -528,8 +580,10 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         shotY: blockedMissDraft.coords ? blockedMissDraft.coords.y : -1,
         linkedEventId: followUp.parentEvent.id,
         tags: followUp.parentEvent.tags,
+        shotClassifications: blockedMissDraft.classifications,
         note: '',
         timestampSec: followUp.parentEvent.timestampSec,
+        quarter: followUp.parentEvent.quarter,
       });
     } finally {
       setBusy(false);
@@ -553,7 +607,8 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         linkedEventId: followUp.parentEvent.id,
         tags: followUp.parentEvent.tags,
         note: '',
-        timestampOffsetSec: followUp.kind === 'rebound' ? 1 : 0,
+        timestampSec: followUp.parentEvent.timestampSec,
+        quarter: followUp.parentEvent.quarter,
       });
       onDismissFollowUp();
     } finally {
@@ -578,7 +633,10 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
     }
   };
 
-  const handleSaveNewShotClass = async (e: React.FormEvent) => {
+  const handleSaveNewShotClass = async (
+    e: React.FormEvent,
+    targetMode: 'panel' | 'actionModal' | 'blockedMiss' = 'panel'
+  ) => {
     e.preventDefault();
     if (!newClassLabel.trim()) return;
     const created = await onCreateShotClassification({
@@ -588,13 +646,41 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
       sortOrder: (shotClassifications.length + 1) * 10,
     });
     if (created) {
-      setSelectedClassifications((prev) =>
-        prev.includes(created.label)
-          ? prev
-          : [...prev, created.label].slice(0, LIMITS.EVENT_SHOT_CLASS_MAX)
-      );
+      if (targetMode === 'actionModal') {
+        setActionModal((prev) =>
+          prev && !prev.draftClassifications.includes(created.label)
+            ? {
+                ...prev,
+                draftClassifications: [
+                  ...prev.draftClassifications,
+                  created.label,
+                ].slice(0, LIMITS.EVENT_SHOT_CLASS_MAX),
+              }
+            : prev
+        );
+        setShowModalShotClassCreator(false);
+      } else if (targetMode === 'blockedMiss') {
+        setBlockedMissDraft((prev) =>
+          prev.classifications.includes(created.label)
+            ? prev
+            : {
+                ...prev,
+                classifications: [...prev.classifications, created.label].slice(
+                  0,
+                  LIMITS.EVENT_SHOT_CLASS_MAX
+                ),
+              }
+        );
+        setShowModalShotClassCreator(false);
+      } else {
+        setSelectedClassifications((prev) =>
+          prev.includes(created.label)
+            ? prev
+            : [...prev, created.label].slice(0, LIMITS.EVENT_SHOT_CLASS_MAX)
+        );
+        setShowNewShotClass(false);
+      }
       setNewClassLabel('');
-      setShowNewShotClass(false);
     }
   };
 
@@ -1212,6 +1298,10 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
         </div>
       )}
 
+      {/* Popups (portaled into fullscreen container when active so all assignments & classifications work in fullscreen) */}
+      {(() => {
+        const modalsNode = (
+          <>
       {/* Shot Chart Position Popup Modal (when Treffer/Fehlwurf pressed without pre-selected court location) */}
       {shotModal && (() => {
         const isMade = shotModal.made;
@@ -1244,7 +1334,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                   </div>
                   <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
                     <span className="font-mono tabular-nums text-orange-400">
-                      {quarter} @ {formatVideoTime(shotModal.capturedTime)}
+                      {resolveQuarterForTimestamp(shotModal.capturedTime, game.quarterEndMarkers) ?? quarter} @ {formatVideoTime(shotModal.capturedTime)}
                     </span>
                     <span>·</span>
                     <span className="text-slate-300">
@@ -1592,7 +1682,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                   </div>
                   <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
                     <span className="font-mono tabular-nums text-orange-400">
-                      {quarter} @ {formatVideoTime(actionModal.capturedTime)}
+                      {resolveQuarterForTimestamp(actionModal.capturedTime, game.quarterEndMarkers) ?? quarter} @ {formatVideoTime(actionModal.capturedTime)}
                     </span>
                     {actionModal.coords && (
                       <>
@@ -1702,16 +1792,85 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                           </span>
                         )}
                       </div>
-                      <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={keepClassifications}
-                          onChange={(e) => setKeepClassifications(e.target.checked)}
-                          className="rounded border-slate-700 bg-slate-950 text-orange-500 focus:ring-0"
-                        />
-                        <span>Auswahl behalten</span>
-                      </label>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={keepClassifications}
+                            onChange={(e) => setKeepClassifications(e.target.checked)}
+                            className="rounded border-slate-700 bg-slate-950 text-orange-500 focus:ring-0"
+                          />
+                          <span>Auswahl behalten</span>
+                        </label>
+                        {actionModal.draftClassifications.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActionModal((prev) =>
+                                prev ? { ...prev, draftClassifications: [] } : prev
+                              )
+                            }
+                            className="text-[11px] text-slate-400 hover:text-slate-200"
+                          >
+                            Zurücksetzen
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowModalShotClassCreator((v) => !v)}
+                          className="text-xs text-orange-400 hover:text-orange-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Merkmal</span>
+                        </button>
+                      </div>
                     </div>
+
+                    {showModalShotClassCreator && (
+                      <form
+                        onSubmit={(e) => void handleSaveNewShotClass(e, 'actionModal')}
+                        className="bg-slate-950 border border-slate-800 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end"
+                      >
+                        <div className="sm:col-span-4">
+                          <label className="block text-[11px] text-slate-400 mb-1">Gruppe</label>
+                          <input
+                            type="text"
+                            value={newClassGroup}
+                            onChange={(e) => setNewClassGroup(e.target.value)}
+                            placeholder="z.B. Wurfart"
+                            maxLength={40}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[11px] text-slate-400 mb-1">Merkmal</label>
+                          <input
+                            type="text"
+                            required
+                            value={newClassLabel}
+                            onChange={(e) => setNewClassLabel(e.target.value)}
+                            placeholder="z.B. Stepback / Fadeaway"
+                            maxLength={50}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                        <div className="sm:col-span-3 flex items-center gap-1.5">
+                          <input
+                            type="color"
+                            value={newClassColor}
+                            onChange={(e) => setNewClassColor(e.target.value)}
+                            className="w-8 h-8 rounded bg-transparent border border-slate-700 cursor-pointer shrink-0"
+                            title="Farbe wählen"
+                          />
+                          <button
+                            type="submit"
+                            className="flex-1 py-1.5 px-2.5 rounded-md bg-orange-500 hover:bg-orange-600 text-white text-xs font-medium whitespace-nowrap"
+                          >
+                            Speichern
+                          </button>
+                        </div>
+                      </form>
+                    )}
 
                     {groupedShotClassifications.length > 0 ? (
                       <div className="space-y-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
@@ -1763,6 +1922,43 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                         </button>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {actionModal.eventType === 'video_tag' && (
+                  <div className="space-y-2 pt-3 border-t border-slate-800">
+                    <span className="text-xs font-bold text-slate-300">
+                      Spielzug-Ergebnis:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { val: 'neutral', label: 'Neutral / Zeitstempel', cls: 'bg-slate-800 border-slate-600 text-slate-100' },
+                          { val: 'success', label: 'Spielzug Erfolg', cls: 'bg-emerald-500/20 border-emerald-500 text-emerald-300' },
+                          { val: 'fail', label: 'Spielzug Kein Erfolg', cls: 'bg-rose-500/20 border-rose-500 text-rose-300' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (actionModal.playOutcome ?? 'neutral') === opt.val;
+                        return (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            onClick={() =>
+                              setActionModal((prev) =>
+                                prev ? { ...prev, playOutcome: opt.val } : prev
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-xs border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? `${opt.cls} font-semibold`
+                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -2001,7 +2197,7 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
               {/* Modal Body */}
               <div className="p-4 overflow-y-auto space-y-4">
                 {followUp.kind === 'blocked_miss' && (() => {
-                  const shooterSide = followUp.shooterSide;
+                  const shooterSide = blockedMissDraft.shooterSide;
                   const shooterTeamName =
                     shooterSide === 'home' ? game.homeTeamName : game.awayTeamName;
                   const shooterMode =
@@ -2013,163 +2209,348 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
                       ? playersById.get(blockedMissDraft.playerId)
                       : undefined;
 
+                  const toggleBlockedClassification = (label: string) => {
+                    setBlockedMissDraft((prev) => {
+                      const exists = prev.classifications.includes(label);
+                      return {
+                        ...prev,
+                        classifications: exists
+                          ? prev.classifications.filter((item) => item !== label)
+                          : [...prev.classifications, label].slice(
+                              0,
+                              LIMITS.EVENT_SHOT_CLASS_MAX
+                            ),
+                      };
+                    });
+                  };
+
                   return (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-rose-300">
-                            1. Wurfposition (optional)
-                          </span>
-                          <div className="inline-flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-md border border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBlockedMissDraft((prev) => ({
-                                  ...prev,
-                                  isThree: false,
-                                }))
-                              }
-                              className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
-                                !blockedMissDraft.isThree
-                                  ? 'bg-rose-500 text-white'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              2PT-
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBlockedMissDraft((prev) => ({
-                                  ...prev,
-                                  isThree: true,
-                                }))
-                              }
-                              className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
-                                blockedMissDraft.isThree
-                                  ? 'bg-rose-500 text-white'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              3PT-
-                            </button>
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-rose-300">
+                              1. Wurfposition (optional)
+                            </span>
+                            <div className="inline-flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-md border border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBlockedMissDraft((prev) => ({
+                                    ...prev,
+                                    isThree: false,
+                                  }))
+                                }
+                                className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                                  !blockedMissDraft.isThree
+                                    ? 'bg-rose-500 text-white'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                2PT-
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBlockedMissDraft((prev) => ({
+                                    ...prev,
+                                    isThree: true,
+                                  }))
+                                }
+                                className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                                  blockedMissDraft.isThree
+                                    ? 'bg-rose-500 text-white'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                3PT-
+                              </button>
+                            </div>
                           </div>
-                        </div>
 
-                        <ShotChart
-                          events={shotChartEvents}
-                          playersById={playersById}
-                          homeColor={game.homeTeamColor}
-                          awayColor={game.awayTeamColor}
-                          interactive
-                          compact
-                          pendingShot={blockedMissDraft.coords}
-                          onSelectCourtLocation={(x, y, isThree) =>
-                            setBlockedMissDraft((prev) => ({
-                              ...prev,
-                              coords: { x, y },
-                              isThree,
-                            }))
-                          }
-                        />
-                        {blockedMissDraft.coords && (
-                          <div className="flex items-center justify-between text-[11px] text-slate-400">
-                            <span>
-                              Position: {getShotZoneLabel(blockedMissDraft.coords.x, blockedMissDraft.coords.y)} ({blockedMissDraft.isThree ? '3PT' : '2PT'})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBlockedMissDraft((prev) => ({ ...prev, coords: null }))
-                              }
-                              className="text-slate-400 hover:text-slate-200"
-                            >
-                              Zurücksetzen
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-rose-300">
-                            2. Wer hat geworfen? ({shooterTeamName})
-                          </span>
-                          {blockedMissDraft.isTeamStat ? (
-                            <span className="text-[11px] text-sky-300 font-medium">
-                              Team-Aktion
-                            </span>
-                          ) : selectedShooter ? (
-                            <span className="text-[11px] text-emerald-300 font-medium">
-                              #{selectedShooter.jerseyNumber || '–'} {selectedShooter.name}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-amber-400">
-                              Bitte wählen
-                            </span>
+                          <ShotChart
+                            events={shotChartEvents}
+                            playersById={playersById}
+                            homeColor={game.homeTeamColor}
+                            awayColor={game.awayTeamColor}
+                            interactive
+                            compact
+                            pendingShot={blockedMissDraft.coords}
+                            onSelectCourtLocation={(x, y, isThree) =>
+                              setBlockedMissDraft((prev) => ({
+                                ...prev,
+                                coords: { x, y },
+                                isThree,
+                              }))
+                            }
+                          />
+                          {blockedMissDraft.coords && (
+                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                              <span>
+                                Position: {getShotZoneLabel(blockedMissDraft.coords.x, blockedMissDraft.coords.y)} ({blockedMissDraft.isThree ? '3PT' : '2PT'})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBlockedMissDraft((prev) => ({ ...prev, coords: null }))
+                                }
+                                className="text-slate-400 hover:text-slate-200"
+                              >
+                                Zurücksetzen
+                              </button>
+                            </div>
                           )}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          {shooterMode !== 'team_only' &&
-                            shooterPlayers.map((p) => {
-                              const active =
-                                !blockedMissDraft.isTeamStat &&
-                                blockedMissDraft.playerId === p.id;
-                              return (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    setBlockedMissDraft((prev) => ({
-                                      ...prev,
-                                      playerId: p.id,
-                                      isTeamStat: false,
-                                    }))
-                                  }
-                                  className={`px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition-colors cursor-pointer ${
-                                    active
-                                      ? 'bg-orange-500 border-orange-400 text-white font-semibold'
-                                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
-                                  }`}
-                                >
-                                  <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-black/25 text-orange-300 shrink-0">
-                                    #{p.jerseyNumber || '–'}
-                                  </span>
-                                  <span className="text-xs truncate flex-1">{p.name}</span>
-                                  {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                                </button>
-                              );
-                            })}
-
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              setBlockedMissDraft((prev) => ({
-                                ...prev,
-                                playerId: '',
-                                isTeamStat: true,
-                              }))
-                            }
-                            className={`px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition-colors cursor-pointer ${
-                              blockedMissDraft.isTeamStat
-                                ? 'bg-sky-600 border-sky-400 text-white font-semibold'
-                                : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
-                            }`}
-                          >
-                            <Users className="w-3.5 h-3.5 shrink-0" />
-                            <span className="text-xs truncate flex-1">
-                              {shooterMode === 'team_only' || shooterPlayers.length === 0
-                                ? `Fehlwurf: ${shooterTeamName}`
-                                : `Team ${shooterTeamName}`}
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-rose-300">
+                              2. Wer hat geworfen?
                             </span>
-                            {blockedMissDraft.isTeamStat && (
-                              <Check className="w-3.5 h-3.5 shrink-0" />
+                            <div className="inline-flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-md border border-slate-800">
+                              {(['home', 'away'] as const).map((s) => {
+                                const name = s === 'home' ? game.homeTeamName : game.awayTeamName;
+                                const mode = s === 'home' ? game.homeTrackingMode : game.awayTrackingMode;
+                                const active = shooterSide === s;
+                                return (
+                                  <button
+                                    key={s}
+                                    type="button"
+                                    onClick={() =>
+                                      setBlockedMissDraft((prev) => ({
+                                        ...prev,
+                                        shooterSide: s,
+                                        playerId: '',
+                                        isTeamStat: mode === 'team_only',
+                                      }))
+                                    }
+                                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate max-w-[110px] ${
+                                      active
+                                        ? 'bg-orange-500 text-white'
+                                        : 'text-slate-400 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    {name}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div>
+                            {blockedMissDraft.isTeamStat ? (
+                              <span className="text-[11px] text-sky-300 font-medium">
+                                Zugeordnet: Team-Aktion ({shooterTeamName})
+                              </span>
+                            ) : selectedShooter ? (
+                              <span className="text-[11px] text-emerald-300 font-medium">
+                                Zugeordnet: #{selectedShooter.jerseyNumber || '–'} {selectedShooter.name} ({shooterTeamName})
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-amber-400">
+                                Bitte Werfer oder Team wählen
+                              </span>
                             )}
-                          </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {shooterMode !== 'team_only' &&
+                              shooterPlayers.map((p) => {
+                                const active =
+                                  !blockedMissDraft.isTeamStat &&
+                                  blockedMissDraft.playerId === p.id;
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      setBlockedMissDraft((prev) => ({
+                                        ...prev,
+                                        playerId: p.id,
+                                        isTeamStat: false,
+                                      }))
+                                    }
+                                    className={`px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-orange-500 border-orange-400 text-white font-semibold'
+                                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                                    }`}
+                                  >
+                                    <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-black/25 text-orange-300 shrink-0">
+                                      #{p.jerseyNumber || '–'}
+                                    </span>
+                                    <span className="text-xs truncate flex-1">{p.name}</span>
+                                    {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                  </button>
+                                );
+                              })}
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                setBlockedMissDraft((prev) => ({
+                                  ...prev,
+                                  playerId: '',
+                                  isTeamStat: true,
+                                }))
+                              }
+                              className={`px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition-colors cursor-pointer ${
+                                blockedMissDraft.isTeamStat
+                                  ? 'bg-sky-600 border-sky-400 text-white font-semibold'
+                                  : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+                              }`}
+                            >
+                              <Users className="w-3.5 h-3.5 shrink-0" />
+                              <span className="text-xs truncate flex-1">
+                                {shooterMode === 'team_only' || shooterPlayers.length === 0
+                                  ? `Fehlwurf: ${shooterTeamName}`
+                                  : `Team ${shooterTeamName}`}
+                              </span>
+                              {blockedMissDraft.isTeamStat && (
+                                <Check className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                            </button>
+                          </div>
                         </div>
+                      </div>
+
+                      {/* 3. Wurf-Klassifizierung im Block-Popup */}
+                      <div className="space-y-2 pt-3 border-t border-slate-800">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-sky-400">
+                              3. Wurf-Klassifizierung (optional):
+                            </span>
+                            {blockedMissDraft.classifications.length > 0 && (
+                              <span className="text-[11px] font-mono text-orange-400">
+                                {blockedMissDraft.classifications.length} aktiv
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {blockedMissDraft.classifications.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBlockedMissDraft((prev) => ({
+                                    ...prev,
+                                    classifications: [],
+                                  }))
+                                }
+                                className="text-[11px] text-slate-400 hover:text-slate-200"
+                              >
+                                Zurücksetzen
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setShowModalShotClassCreator((v) => !v)}
+                              className="text-xs text-orange-400 hover:text-orange-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Merkmal</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {showModalShotClassCreator && (
+                          <form
+                            onSubmit={(e) => void handleSaveNewShotClass(e, 'blockedMiss')}
+                            className="bg-slate-950 border border-slate-800 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end"
+                          >
+                            <div className="sm:col-span-4">
+                              <label className="block text-[11px] text-slate-400 mb-1">Gruppe</label>
+                              <input
+                                type="text"
+                                value={newClassGroup}
+                                onChange={(e) => setNewClassGroup(e.target.value)}
+                                placeholder="z.B. Wurfart"
+                                maxLength={40}
+                                className="w-full bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                              />
+                            </div>
+                            <div className="sm:col-span-5">
+                              <label className="block text-[11px] text-slate-400 mb-1">Merkmal</label>
+                              <input
+                                type="text"
+                                required
+                                value={newClassLabel}
+                                onChange={(e) => setNewClassLabel(e.target.value)}
+                                placeholder="z.B. Geblockt / Contested"
+                                maxLength={50}
+                                className="w-full bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                              />
+                            </div>
+                            <div className="sm:col-span-3 flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={newClassColor}
+                                onChange={(e) => setNewClassColor(e.target.value)}
+                                className="w-8 h-8 rounded bg-transparent border border-slate-700 cursor-pointer shrink-0"
+                                title="Farbe wählen"
+                              />
+                              <button
+                                type="submit"
+                                className="flex-1 py-1.5 px-2.5 rounded-md bg-orange-500 hover:bg-orange-600 text-white text-xs font-medium whitespace-nowrap"
+                              >
+                                Speichern
+                              </button>
+                            </div>
+                          </form>
+                        )}
+
+                        {groupedShotClassifications.length > 0 ? (
+                          <div className="space-y-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+                            {groupedShotClassifications.map(([groupName, items]) => (
+                              <div
+                                key={groupName}
+                                className="flex flex-wrap items-center gap-1.5"
+                              >
+                                <span className="text-[11px] text-slate-500 w-24 shrink-0 truncate">
+                                  {groupName}:
+                                </span>
+                                <div className="flex flex-wrap gap-1.5 flex-1">
+                                  {items.map((item) => {
+                                    const active = blockedMissDraft.classifications.includes(
+                                      item.label
+                                    );
+                                    return (
+                                      <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => toggleBlockedClassification(item.label)}
+                                        className={`px-2.5 py-1.5 rounded-lg text-xs border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                          active
+                                            ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-medium'
+                                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                                        }`}
+                                      >
+                                        <span
+                                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                                          style={{ backgroundColor: item.color }}
+                                        />
+                                        <span>{item.label}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+                            <span>Noch keine Wurf-Merkmale konfiguriert.</span>
+                            <button
+                              type="button"
+                              onClick={() => onSeedDefaultShotClassifications()}
+                              className="text-orange-400 hover:text-orange-300 font-medium whitespace-nowrap"
+                            >
+                              Standard-Vorlagen laden
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -2610,8 +2991,15 @@ export const QuickTagger: React.FC<QuickTaggerProps> = React.memo(({
           </div>
         );
       })()}
+          </>
+        );
+        return fullscreenContainer
+          ? createPortal(modalsNode, fullscreenContainer)
+          : modalsNode;
+      })()}
     </div>
   );
-});
+  })
+);
 
 QuickTagger.displayName = 'QuickTagger';

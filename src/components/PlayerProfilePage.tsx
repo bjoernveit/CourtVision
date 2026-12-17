@@ -20,6 +20,7 @@ import {
   computePtsPerTsa,
   computeShotClassificationStats,
   computeTSA,
+  formatAdvancedPct,
   formatPct,
   formatPtsPerTsa,
   formatTsa,
@@ -31,6 +32,8 @@ import {
 import {
   DEFAULT_PTS_PER_TSA_COLORS,
   DEFAULT_PTS_PER_TSA_THRESHOLDS,
+  formatMinutesSec,
+  formatPlusMinus,
 } from '../lib/validation';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
@@ -72,16 +75,21 @@ type PlayerTrendMetric =
   | 'ast'
   | 'tov';
 
-const TREND_OPTIONS: { key: PlayerTrendMetric; label: string; unit: string }[] = [
-  { key: 'pts', label: 'Punkte (PTS)', unit: 'PTS' },
-  { key: 'ptsPerTsa', label: 'Punkte pro TSA (PKT/TSA)', unit: 'PKT/TSA' },
-  { key: 'tsa', label: 'True Shooting Attempts (TSA)', unit: 'TSA' },
-  { key: 'pir', label: 'Effizienz (EFF)', unit: 'EFF' },
-  { key: 'fgPct', label: 'Feldwurfquote (FG%)', unit: '%' },
-  { key: 'fg3Pct', label: 'Dreierquote (3P%)', unit: '%' },
-  { key: 'reb', label: 'Rebounds (REB)', unit: 'REB' },
-  { key: 'ast', label: 'Assists (AST)', unit: 'AST' },
-  { key: 'tov', label: 'Turnovers (TOV)', unit: 'TOV' },
+const TREND_OPTIONS: {
+  key: PlayerTrendMetric;
+  label: string;
+  shortLabel: string;
+  unit: string;
+}[] = [
+  { key: 'pts', label: 'Punkte (PTS)', shortLabel: 'PTS', unit: 'PTS' },
+  { key: 'ptsPerTsa', label: 'Punkte pro TSA (PKT/TSA)', shortLabel: 'PKT/TSA', unit: 'PKT/TSA' },
+  { key: 'tsa', label: 'True Shooting Attempts (TSA)', shortLabel: 'TSA', unit: 'TSA' },
+  { key: 'pir', label: 'Effizienz (EFF)', shortLabel: 'EFF', unit: 'EFF' },
+  { key: 'fgPct', label: 'Feldwurfquote (FG%)', shortLabel: 'FG%', unit: '%' },
+  { key: 'fg3Pct', label: 'Dreierquote (3P%)', shortLabel: '3P%', unit: '%' },
+  { key: 'reb', label: 'Rebounds (REB)', shortLabel: 'REB', unit: 'REB' },
+  { key: 'ast', label: 'Assists (AST)', shortLabel: 'AST', unit: 'AST' },
+  { key: 'tov', label: 'Turnovers (TOV)', shortLabel: 'TOV', unit: 'TOV' },
 ];
 
 export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
@@ -108,6 +116,11 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
   const [metric, setMetric] = useState<PlayerTrendMetric>('pts');
   const [selectedPlayFilter, setSelectedPlayFilter] = useState<string>('');
   const [selectedClassFilters, setSelectedClassFilters] = useState<string[]>([]);
+  const [logStatMode, setLogStatMode] = useState<'standard' | 'advanced'>('standard');
+  const [logSort, setLogSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({
+    key: 'date',
+    dir: 'desc',
+  });
   const [clipModal, setClipModal] = useState<{
     title: string;
     subtitle?: string;
@@ -499,8 +512,153 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
   }, [trendSeries, metric]);
 
   const orderedGameLogs = useMemo(() => [...gameLogs].reverse(), [gameLogs]);
+
+  const toggleLogSort = (key: string) => {
+    setLogSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+        : { key, dir: 'desc' }
+    );
+  };
+
+  const sortedGameLogs = useMemo(() => {
+    const compareNullable = (
+      a: number | null | undefined,
+      b: number | null | undefined,
+      dir: 'asc' | 'desc'
+    ) => {
+      const aOk = a !== null && a !== undefined && Number.isFinite(a);
+      const bOk = b !== null && b !== undefined && Number.isFinite(b);
+      if (!aOk && !bOk) return 0;
+      if (!aOk) return 1;
+      if (!bOk) return -1;
+      return dir === 'asc' ? (a as number) - (b as number) : (b as number) - (a as number);
+    };
+
+    const getNumericVal = (log: (typeof orderedGameLogs)[number], key: string): number | null => {
+      const r = log.stats;
+      const adv = log.advanced;
+      switch (key) {
+        case 'result':
+          return log.teamPts - log.oppPts;
+        case 'minutesSec':
+          return r.minutesSec > 0 ? r.minutesSec : null;
+        case 'plusMinus':
+          return r.minutesSec > 0 || r.plusMinus !== 0 ? r.plusMinus : null;
+        case 'pts':
+          return r.pts;
+        case 'fgm':
+          return r.fgm;
+        case 'fgPct':
+          return r.fga > 0 ? r.fgm / r.fga : null;
+        case 'fg3m':
+          return r.fg3m;
+        case 'fg3Pct':
+          return r.fg3a > 0 ? r.fg3m / r.fg3a : null;
+        case 'ftm':
+          return r.ftm;
+        case 'ftPct':
+          return r.fta > 0 ? r.ftm / r.fta : null;
+        case 'tsa':
+          return r.tsa;
+        case 'ptsPerTsa':
+          return r.ptsPerTsa;
+        case 'oreb':
+          return r.oreb;
+        case 'dreb':
+          return r.dreb;
+        case 'reb':
+          return r.reb;
+        case 'ast':
+          return r.ast;
+        case 'stl':
+          return r.stl;
+        case 'blk':
+          return r.blk;
+        case 'tov':
+          return r.tov;
+        case 'pf':
+          return r.pf;
+        case 'fd':
+          return r.fd;
+        case 'pir':
+          return r.pir;
+        case 'threePAr':
+          return adv.threePAr;
+        case 'astPct':
+          return adv.astPct;
+        case 'orbPct':
+          return adv.orbPct;
+        case 'drbPct':
+          return adv.drbPct;
+        case 'rebPct':
+          return adv.rebPct;
+        case 'blkPct':
+          return adv.blkPct;
+        case 'stlPct':
+          return adv.stlPct;
+        case 'tovPct':
+          return adv.tovPct;
+        case 'usgPct':
+          return adv.usgPct;
+        default:
+          if (key.startsWith('custom_')) {
+            return r.customCounts[key.slice('custom_'.length)] || 0;
+          }
+          return null;
+      }
+    };
+
+    return [...orderedGameLogs].sort((a, b) => {
+      if (logSort.key === 'date') {
+        const cmp = a.game.date.localeCompare(b.game.date);
+        return logSort.dir === 'desc' ? -cmp : cmp;
+      }
+      const cmp = compareNullable(
+        getNumericVal(a, logSort.key),
+        getNumericVal(b, logSort.key),
+        logSort.dir
+      );
+      if (cmp !== 0) return cmp;
+      return b.game.date.localeCompare(a.game.date);
+    });
+  }, [orderedGameLogs, logSort]);
+
   const activeMetricMeta = TREND_OPTIONS.find((m) => m.key === metric)!;
   const visibleCustomStats = customStats.filter((c) => c.includeInBoxScore);
+
+  const renderLogSortTh = (
+    key: string,
+    label: string,
+    options?: { align?: 'left' | 'right'; title?: string; stickyLeft?: boolean }
+  ) => {
+    const isActive = logSort.key === key;
+    const align = options?.align ?? 'right';
+    return (
+      <th
+        key={key}
+        title={options?.title ? `${options.title} (Klick zum Sortieren)` : 'Klick zum Sortieren'}
+        className={`py-2.5 ${align === 'left' ? 'px-3 text-left' : 'px-2.5 text-right font-mono'} ${
+          options?.stickyLeft ? 'sticky left-0 bg-slate-950/90 z-10' : ''
+        } whitespace-nowrap select-none`}
+      >
+        <button
+          type="button"
+          onClick={() => toggleLogSort(key)}
+          className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            align === 'right' ? 'justify-end w-full' : ''
+          } ${isActive ? 'text-orange-400' : 'text-slate-400 hover:text-slate-100'}`}
+        >
+          <span>{label}</span>
+          {isActive && (
+            <span className="text-[9px] leading-none" aria-hidden="true">
+              {logSort.dir === 'desc' ? '▼' : '▲'}
+            </span>
+          )}
+        </button>
+      </th>
+    );
+  };
 
   if (players.length === 0) {
     return (
@@ -741,14 +899,20 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
             <div className="xl:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold font-display text-slate-100">
-                  Formkurve nach Spieltag
-                </h2>
+                <div>
+                  <h2 className="text-sm font-semibold font-display text-slate-100">
+                    Formkurve nach Spieltag
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    {activeMetricMeta.label}
+                  </p>
+                </div>
                 <div className="flex flex-wrap gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                   {TREND_OPTIONS.map((m) => (
                     <button
                       key={m.key}
                       type="button"
+                      title={m.label}
                       onClick={() => setMetric(m.key)}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         metric === m.key
@@ -756,7 +920,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      {m.unit}
+                      {m.shortLabel}
                     </button>
                   ))}
                 </div>
@@ -1454,14 +1618,41 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
 
           {/* Game-by-Game Box Score Log */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold font-display text-slate-100">
-                  Spiel-für-Spiel Statistiken ({orderedGameLogs.length})
+                  Spiel-für-Spiel Statistiken ({sortedGameLogs.length})
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Einzelwerte je Partie. Klick auf Wurf-, Rebound-, Assist- oder Foul-Werte spielt die zugehörigen Szenen ab.
+                  {logStatMode === 'advanced'
+                    ? 'Prozentuale Advanced-Raten pro Spiel & im Saisonschnitt (Klick auf Header zum Sortieren).'
+                    : 'Einzelwerte je Partie (Klick auf Header zum Sortieren; Klick auf Aktionswerte spielt die Szenen ab).'}
                 </p>
+              </div>
+
+              <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setLogStatMode('standard')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    logStatMode === 'standard'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Standard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogStatMode('advanced')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    logStatMode === 'advanced'
+                      ? 'bg-orange-500 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Advanced (%)
+                </button>
               </div>
             </div>
 
@@ -1469,54 +1660,82 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                    <th className="py-2.5 px-3 sticky left-0 bg-slate-950/90 whitespace-nowrap">
-                      Datum / Spiel
-                    </th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">Ergebnis</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">FG</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">3P</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">FT</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
-                    <th
-                      className="py-2.5 px-2.5 text-right font-mono"
-                      title="True Shooting Attempts (FGA + 0,44 × FTA)"
-                    >
-                      TSA
-                    </th>
-                    <th
-                      className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
-                      title="Punkte pro True Shooting Attempt (PTS / TSA)"
-                    >
-                      PKT/TSA
-                    </th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">OR</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">DR</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">STL</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">BLK</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">PF</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">FD</th>
-                    <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
-                    {visibleCustomStats.map((cs) => (
-                      <th
-                        key={cs.id}
-                        title={cs.label}
-                        className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
-                      >
-                        {cs.code}
-                      </th>
-                    ))}
+                    {renderLogSortTh('date', 'Datum / Spiel', {
+                      align: 'left',
+                      stickyLeft: true,
+                    })}
+                    {renderLogSortTh('result', 'Ergebnis', { title: 'Punktedifferenz Team vs. Gegner' })}
+                    {logStatMode === 'advanced' ? (
+                      <>
+                        {renderLogSortTh('tsa', 'TSA', {
+                          title: 'True Shooting Attempts (FGA + 0,44 × FTA)',
+                        })}
+                        {renderLogSortTh('ptsPerTsa', 'PKT/TSA', {
+                          title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
+                        })}
+                        {renderLogSortTh('threePAr', '3PAr', {
+                          title: '3-Point Attempt Rate (3PA / FGA)',
+                        })}
+                        {renderLogSortTh('astPct', 'AST %', { title: 'Assist Percentage' })}
+                        {renderLogSortTh('orbPct', 'ORB %', {
+                          title: 'Offensive Rebound Percentage',
+                        })}
+                        {renderLogSortTh('drbPct', 'DRB %', {
+                          title: 'Defensive Rebound Percentage',
+                        })}
+                        {renderLogSortTh('rebPct', 'REB %', { title: 'Total Rebound Percentage' })}
+                        {renderLogSortTh('blkPct', 'BLK %', { title: 'Block Percentage' })}
+                        {renderLogSortTh('stlPct', 'STL %', { title: 'Steal Percentage' })}
+                        {renderLogSortTh('tovPct', 'TOV %', { title: 'Turnover Percentage' })}
+                        {renderLogSortTh('usgPct', 'Usage %', { title: 'Usage Percentage' })}
+                      </>
+                    ) : (
+                      <>
+                        {renderLogSortTh('pts', 'PTS', { title: 'Punkte' })}
+                        {renderLogSortTh('fgm', 'FG', { title: 'Feldwürfe' })}
+                        {renderLogSortTh('fgPct', 'FG%', { title: 'Feldwurfquote' })}
+                        {renderLogSortTh('fg3m', '3P', { title: '3-Punkte-Würfe' })}
+                        {renderLogSortTh('fg3Pct', '3P%', { title: 'Dreierquote' })}
+                        {renderLogSortTh('ftm', 'FT', { title: 'Freiwürfe' })}
+                        {renderLogSortTh('ftPct', 'FT%', { title: 'Freiwurfquote' })}
+                        {renderLogSortTh('tsa', 'TSA', {
+                          title: 'True Shooting Attempts (FGA + 0,44 × FTA)',
+                        })}
+                        {renderLogSortTh('ptsPerTsa', 'PKT/TSA', {
+                          title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
+                        })}
+                        {renderLogSortTh('oreb', 'OR', { title: 'Offensiv-Rebounds' })}
+                        {renderLogSortTh('dreb', 'DR', { title: 'Defensiv-Rebounds' })}
+                        {renderLogSortTh('reb', 'REB', { title: 'Rebounds gesamt' })}
+                        {renderLogSortTh('ast', 'AST', { title: 'Assists' })}
+                        {renderLogSortTh('stl', 'STL', { title: 'Steals' })}
+                        {renderLogSortTh('blk', 'BLK', { title: 'Blocks' })}
+                        {renderLogSortTh('tov', 'TOV', { title: 'Turnovers' })}
+                        {renderLogSortTh('pf', 'PF', { title: 'Begangene Fouls' })}
+                        {renderLogSortTh('fd', 'FD', { title: 'Gezogene Fouls' })}
+                        {renderLogSortTh('pir', 'EFF', { title: 'Effizienz (PIR)' })}
+                        {visibleCustomStats.map((cs) =>
+                          renderLogSortTh(`custom_${cs.id}`, cs.code, { title: cs.label })
+                        )}
+                      </>
+                    )}
+                    {renderLogSortTh('minutesSec', 'MIN', { title: 'Spielminuten' })}
+                    {renderLogSortTh('plusMinus', '+/-', { title: 'Plus/Minus' })}
                     <th className="py-2.5 px-3 text-right">Aktionen</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-xs">
-                  {orderedGameLogs.map((log) => {
+                  {sortedGameLogs.map((log) => {
                     const r = log.stats;
+                    const adv = log.advanced;
+                    const hasPm = r.minutesSec > 0 || r.plusMinus !== 0;
+                    const pmTone = !hasPm
+                      ? 'text-slate-500'
+                      : r.plusMinus > 0
+                      ? 'text-emerald-400'
+                      : r.plusMinus < 0
+                      ? 'text-rose-400'
+                      : 'text-slate-300';
                     return (
                       <tr key={log.game.id} className="hover:bg-slate-800/35">
                         <td className="py-2.5 px-3 sticky left-0 bg-slate-900 whitespace-nowrap">
@@ -1541,171 +1760,230 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                             {log.teamPts}:{log.oppPts}
                           </span>
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-orange-400">
-                          {r.pts}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                          <button
-                            type="button"
-                            disabled={r.fga === 0}
-                            onClick={() =>
-                              openGamePlayerClips(log.game, [
-                                'shot_made_2',
-                                'shot_miss_2',
-                                'shot_made_3',
-                                'shot_miss_3',
-                              ])
-                            }
-                            className={
-                              r.fga > 0
-                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
-                                : ''
-                            }
-                          >
-                            {r.fgm}-{r.fga}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                          {formatPct(r.fgm, r.fga)}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                          <button
-                            type="button"
-                            disabled={r.fg3a === 0}
-                            onClick={() =>
-                              openGamePlayerClips(log.game, [
-                                'shot_made_3',
-                                'shot_miss_3',
-                              ])
-                            }
-                            className={
-                              r.fg3a > 0
-                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
-                                : ''
-                            }
-                          >
-                            {r.fg3m}-{r.fg3a}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                          {formatPct(r.fg3m, r.fg3a)}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                          {r.ftm}-{r.fta}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                          {formatPct(r.ftm, r.fta)}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {formatTsa(r.tsa)}
-                        </td>
-                        <td
-                          className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
-                          style={
-                            r.ptsPerTsa !== null
-                              ? {
-                                  color: getPtsPerTsaColor(
-                                    r.ptsPerTsa,
-                                    tsaThresholds,
-                                    tsaColors
-                                  ),
+                        {logStatMode === 'advanced' ? (
+                          <>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                              {formatTsa(r.tsa)}
+                            </td>
+                            <td
+                              className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                              style={
+                                r.ptsPerTsa !== null
+                                  ? {
+                                      color: getPtsPerTsaColor(
+                                        r.ptsPerTsa,
+                                        tsaThresholds,
+                                        tsaColors
+                                      ),
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {formatPtsPerTsa(r.ptsPerTsa)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                              {formatAdvancedPct(adv.threePAr)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-sky-300">
+                              {formatAdvancedPct(adv.astPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-300">
+                              {formatAdvancedPct(adv.orbPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-blue-300">
+                              {formatAdvancedPct(adv.drbPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
+                              {formatAdvancedPct(adv.rebPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-violet-300">
+                              {formatAdvancedPct(adv.blkPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-cyan-300">
+                              {formatAdvancedPct(adv.stlPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+                              {formatAdvancedPct(adv.tovPct)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-emerald-300">
+                              {formatAdvancedPct(adv.usgPct)}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-orange-400">
+                              {r.pts}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                              <button
+                                type="button"
+                                disabled={r.fga === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, [
+                                    'shot_made_2',
+                                    'shot_miss_2',
+                                    'shot_made_3',
+                                    'shot_miss_3',
+                                  ])
                                 }
-                              : undefined
-                          }
-                        >
-                          {formatPtsPerTsa(r.ptsPerTsa)}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                          {r.oreb}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                          {r.dreb}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
-                          <button
-                            type="button"
-                            disabled={r.reb === 0}
-                            onClick={() =>
-                              openGamePlayerClips(log.game, [
-                                'rebound_off',
-                                'rebound_def',
-                              ])
-                            }
-                            className={
-                              r.reb > 0
-                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
-                                : ''
-                            }
-                          >
-                            {r.reb}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                          <button
-                            type="button"
-                            disabled={r.ast === 0}
-                            onClick={() => openGamePlayerClips(log.game, ['assist'])}
-                            className={
-                              r.ast > 0
-                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
-                                : ''
-                            }
-                          >
-                            {r.ast}
-                          </button>
-                        </td>
+                                className={
+                                  r.fga > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                    : ''
+                                }
+                              >
+                                {r.fgm}-{r.fga}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                              {formatPct(r.fgm, r.fga)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                              <button
+                                type="button"
+                                disabled={r.fg3a === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, [
+                                    'shot_made_3',
+                                    'shot_miss_3',
+                                  ])
+                                }
+                                className={
+                                  r.fg3a > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                    : ''
+                                }
+                              >
+                                {r.fg3m}-{r.fg3a}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                              {formatPct(r.fg3m, r.fg3a)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                              {r.ftm}-{r.fta}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                              {formatPct(r.ftm, r.fta)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                              {formatTsa(r.tsa)}
+                            </td>
+                            <td
+                              className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                              style={
+                                r.ptsPerTsa !== null
+                                  ? {
+                                      color: getPtsPerTsaColor(
+                                        r.ptsPerTsa,
+                                        tsaThresholds,
+                                        tsaColors
+                                      ),
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {formatPtsPerTsa(r.ptsPerTsa)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                              {r.oreb}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                              {r.dreb}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
+                              <button
+                                type="button"
+                                disabled={r.reb === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, [
+                                    'rebound_off',
+                                    'rebound_def',
+                                  ])
+                                }
+                                className={
+                                  r.reb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                    : ''
+                                }
+                              >
+                                {r.reb}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                              <button
+                                type="button"
+                                disabled={r.ast === 0}
+                                onClick={() => openGamePlayerClips(log.game, ['assist'])}
+                                className={
+                                  r.ast > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                    : ''
+                                }
+                              >
+                                {r.ast}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                              {r.stl}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                              {r.blk}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+                              {r.tov}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
+                              <button
+                                type="button"
+                                disabled={r.pf === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['foul', 'foul_offensive'])
+                                }
+                                className={
+                                  r.pf > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                    : ''
+                                }
+                              >
+                                {r.pf}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300">
+                              <button
+                                type="button"
+                                disabled={r.fd === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['foul_drawn'])
+                                }
+                                className={
+                                  r.fd > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                    : ''
+                                }
+                              >
+                                {r.fd}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
+                              {r.pir}
+                            </td>
+                            {visibleCustomStats.map((cs) => (
+                              <td
+                                key={cs.id}
+                                className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                              >
+                                {r.customCounts[cs.id] || 0}
+                              </td>
+                            ))}
+                          </>
+                        )}
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {r.stl}
+                          {formatMinutesSec(r.minutesSec)}
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {r.blk}
+                        <td className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-medium ${pmTone}`}>
+                          {formatPlusMinus(r.plusMinus, hasPm)}
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
-                          {r.tov}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                          <button
-                            type="button"
-                            disabled={r.pf === 0}
-                            onClick={() =>
-                              openGamePlayerClips(log.game, ['foul', 'foul_offensive'])
-                            }
-                            className={
-                              r.pf > 0
-                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
-                                : ''
-                            }
-                          >
-                            {r.pf}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300">
-                          <button
-                            type="button"
-                            disabled={r.fd === 0}
-                            onClick={() =>
-                              openGamePlayerClips(log.game, ['foul_drawn'])
-                            }
-                            className={
-                              r.fd > 0
-                                ? 'hover:text-orange-400 underline-offset-2 hover:underline'
-                                : ''
-                            }
-                          >
-                            {r.fd}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
-                          {r.pir}
-                        </td>
-                        {visibleCustomStats.map((cs) => (
-                          <td
-                            key={cs.id}
-                            className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
-                          >
-                            {r.customCounts[cs.id] || 0}
-                          </td>
-                        ))}
                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -1744,84 +2022,157 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     <td className="py-2.5 px-2.5 text-right text-slate-400">
                       {summary.wins}-{summary.losses}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right text-orange-400">
-                      {summary.ppg.toFixed(1)}
-                    </td>
+                    {logStatMode === 'advanced' ? (
+                      <>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {summary.tsaPg.toFixed(1)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                          style={
+                            summary.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    summary.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(summary.ptsPerTsa)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {formatAdvancedPct(summary.advanced.threePAr)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-sky-300">
+                          {formatAdvancedPct(summary.advanced.astPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-amber-300">
+                          {formatAdvancedPct(summary.advanced.orbPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-blue-300">
+                          {formatAdvancedPct(summary.advanced.drbPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {formatAdvancedPct(summary.advanced.rebPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-violet-300">
+                          {formatAdvancedPct(summary.advanced.blkPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-cyan-300">
+                          {formatAdvancedPct(summary.advanced.stlPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-rose-300">
+                          {formatAdvancedPct(summary.advanced.tovPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-300">
+                          {formatAdvancedPct(summary.advanced.usgPct)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-2.5 px-2.5 text-right text-orange-400">
+                          {summary.ppg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {(summary.fgm / summary.gamesPlayed).toFixed(1)}-
+                          {(summary.fga / summary.gamesPlayed).toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(summary.fgm, summary.fga)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {(summary.fg3m / summary.gamesPlayed).toFixed(1)}-
+                          {(summary.fg3a / summary.gamesPlayed).toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(summary.fg3m, summary.fg3a)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {(summary.ftm / summary.gamesPlayed).toFixed(1)}-
+                          {(summary.fta / summary.gamesPlayed).toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(summary.ftm, summary.fta)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {summary.tsaPg.toFixed(1)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                          style={
+                            summary.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    summary.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(summary.ptsPerTsa)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {summary.orebPg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {summary.drebPg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.rpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.apg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {summary.spg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {summary.bpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-rose-300">
+                          {summary.tpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {summary.pfpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-300">
+                          {summary.fdpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-400">
+                          {summary.pirAvg.toFixed(1)}
+                        </td>
+                        {visibleCustomStats.map((cs) => (
+                          <td key={cs.id} className="py-2.5 px-2.5 text-right text-slate-300">
+                            {(summary.customPg[cs.id] || 0).toFixed(1)}
+                          </td>
+                        ))}
+                      </>
+                    )}
                     <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {(summary.fgm / summary.gamesPlayed).toFixed(1)}-
-                      {(summary.fga / summary.gamesPlayed).toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {formatPct(summary.fgm, summary.fga)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {(summary.fg3m / summary.gamesPlayed).toFixed(1)}-
-                      {(summary.fg3a / summary.gamesPlayed).toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {formatPct(summary.fg3m, summary.fg3a)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {(summary.ftm / summary.gamesPlayed).toFixed(1)}-
-                      {(summary.fta / summary.gamesPlayed).toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {formatPct(summary.ftm, summary.fta)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {summary.tsaPg.toFixed(1)}
+                      {formatMinutesSec(summary.minutesSecAvg)}
                     </td>
                     <td
-                      className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
-                      style={
-                        summary.ptsPerTsa !== null
-                          ? {
-                              color: getPtsPerTsaColor(
-                                summary.ptsPerTsa,
-                                tsaThresholds,
-                                tsaColors
-                              ),
-                            }
-                          : undefined
-                      }
+                      className={`py-2.5 px-2.5 text-right ${
+                        summary.plusMinusAvg === null
+                          ? 'text-slate-500'
+                          : summary.plusMinusAvg > 0
+                          ? 'text-emerald-400'
+                          : summary.plusMinusAvg < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-300'
+                      }`}
                     >
-                      {formatPtsPerTsa(summary.ptsPerTsa)}
+                      {summary.plusMinusAvg === null
+                        ? '–'
+                        : summary.plusMinusAvg > 0
+                        ? `+${summary.plusMinusAvg.toFixed(1)}`
+                        : summary.plusMinusAvg.toFixed(1)}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {summary.orebPg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {summary.drebPg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.rpg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.apg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {summary.spg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {summary.bpg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-rose-300">
-                      {summary.tpg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {summary.pfpg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-emerald-300">
-                      {summary.fdpg.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-emerald-400">
-                      {summary.pirAvg.toFixed(1)}
-                    </td>
-                    {visibleCustomStats.map((cs) => (
-                      <td key={cs.id} className="py-2.5 px-2.5 text-right text-slate-300">
-                        {(summary.customPg[cs.id] || 0).toFixed(1)}
-                      </td>
-                    ))}
                     <td className="py-2.5 px-3" />
                   </tr>
 
@@ -1830,81 +2181,153 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                       Saison-Gesamt ({summary.gamesPlayed} Spiele)
                     </td>
                     <td className="py-2.5 px-2.5 text-right text-slate-400">–</td>
-                    <td className="py-2.5 px-2.5 text-right text-orange-400">
-                      {summary.ptsTotal}
-                    </td>
+                    {logStatMode === 'advanced' ? (
+                      <>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {formatTsa(summary.tsaTotal)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                          style={
+                            summary.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    summary.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(summary.ptsPerTsa)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {formatAdvancedPct(summary.advanced.threePAr)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-sky-300">
+                          {formatAdvancedPct(summary.advanced.astPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-amber-300">
+                          {formatAdvancedPct(summary.advanced.orbPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-blue-300">
+                          {formatAdvancedPct(summary.advanced.drbPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {formatAdvancedPct(summary.advanced.rebPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-violet-300">
+                          {formatAdvancedPct(summary.advanced.blkPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-cyan-300">
+                          {formatAdvancedPct(summary.advanced.stlPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-rose-300">
+                          {formatAdvancedPct(summary.advanced.tovPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-300">
+                          {formatAdvancedPct(summary.advanced.usgPct)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-2.5 px-2.5 text-right text-orange-400">
+                          {summary.ptsTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.fgm}-{summary.fga}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(summary.fgm, summary.fga)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.fg3m}-{summary.fg3a}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(summary.fg3m, summary.fg3a)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.ftm}-{summary.fta}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {formatPct(summary.ftm, summary.fta)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {formatTsa(summary.tsaTotal)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
+                          style={
+                            summary.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    summary.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(summary.ptsPerTsa)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {summary.orebTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-400">
+                          {summary.drebTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-100">
+                          {summary.rebTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-100">
+                          {summary.astTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.stlTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-200">
+                          {summary.blkTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-rose-300">
+                          {summary.tovTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-slate-300">
+                          {summary.pfTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-300">
+                          {summary.fdTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-400">
+                          {summary.pirTotal}
+                        </td>
+                        {visibleCustomStats.map((cs) => (
+                          <td key={cs.id} className="py-2.5 px-2.5 text-right text-slate-200">
+                            {summary.customTotals[cs.id] || 0}
+                          </td>
+                        ))}
+                      </>
+                    )}
                     <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.fgm}-{summary.fga}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {formatPct(summary.fgm, summary.fga)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.fg3m}-{summary.fg3a}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {formatPct(summary.fg3m, summary.fg3a)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.ftm}-{summary.fta}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {formatPct(summary.ftm, summary.fta)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {formatTsa(summary.tsaTotal)}
+                      {formatMinutesSec(summary.minutesSecTotal)}
                     </td>
                     <td
-                      className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
-                      style={
-                        summary.ptsPerTsa !== null
-                          ? {
-                              color: getPtsPerTsaColor(
-                                summary.ptsPerTsa,
-                                tsaThresholds,
-                                tsaColors
-                              ),
-                            }
-                          : undefined
-                      }
+                      className={`py-2.5 px-2.5 text-right ${
+                        summary.minutesGames === 0 && summary.plusMinusTotal === 0
+                          ? 'text-slate-500'
+                          : summary.plusMinusTotal > 0
+                          ? 'text-emerald-400'
+                          : summary.plusMinusTotal < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-300'
+                      }`}
                     >
-                      {formatPtsPerTsa(summary.ptsPerTsa)}
+                      {formatPlusMinus(
+                        summary.plusMinusTotal,
+                        summary.minutesGames > 0 || summary.plusMinusTotal !== 0
+                      )}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {summary.orebTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
-                      {summary.drebTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-100">
-                      {summary.rebTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-100">
-                      {summary.astTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.stlTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
-                      {summary.blkTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-rose-300">
-                      {summary.tovTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-300">
-                      {summary.pfTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-emerald-300">
-                      {summary.fdTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right text-emerald-400">
-                      {summary.pirTotal}
-                    </td>
-                    {visibleCustomStats.map((cs) => (
-                      <td key={cs.id} className="py-2.5 px-2.5 text-right text-slate-200">
-                        {summary.customTotals[cs.id] || 0}
-                      </td>
-                    ))}
                     <td className="py-2.5 px-3" />
                   </tr>
                 </tbody>

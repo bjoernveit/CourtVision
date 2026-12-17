@@ -452,6 +452,137 @@
         "playerId", "isTeamStat", "eventType", "customStatId", "customStatLabel",
         "shotX", "shotY", "linkedEventId", "tags", "note", "createdAt", "updatedAt"
       ]
+    },
+    "ManualBoxEntry": {
+      "title": "ManualBoxEntry",
+      "description": "Single player or team row in a game's manual box score stored in the game's manualBoxEntries subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "side": {
+          "type": "string",
+          "enum": ["home", "away"]
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "rowKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "jerseyNumber": {
+          "type": "string",
+          "maxLength": 6
+        },
+        "position": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "isTeamRow": {
+          "type": "boolean"
+        },
+        "minutesSec": { "type": "number" },
+        "plusMinus": { "type": "number" },
+        "fg2m": { "type": "number" },
+        "fg2a": { "type": "number" },
+        "fg3m": { "type": "number" },
+        "fg3a": { "type": "number" },
+        "ftm": { "type": "number" },
+        "fta": { "type": "number" },
+        "oreb": { "type": "number" },
+        "dreb": { "type": "number" },
+        "ast": { "type": "number" },
+        "stl": { "type": "number" },
+        "blk": { "type": "number" },
+        "tov": { "type": "number" },
+        "pf": { "type": "number" },
+        "fd": { "type": "number" },
+        "customCounts": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "gameId", "side", "sortOrder", "rowKey", "playerId",
+        "displayName", "jerseyNumber", "position", "isTeamRow",
+        "fg2m", "fg2a", "fg3m", "fg3a", "ftm", "fta",
+        "oreb", "dreb", "ast", "stl", "blk", "tov", "pf", "fd",
+        "customCounts", "createdAt", "updatedAt"
+      ]
+    },
+    "TimelineOfficialStat": {
+      "title": "TimelineOfficialStat",
+      "description": "Manual minutes played and +/- from official box scores for timeline-tracked games.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "side": {
+          "type": "string",
+          "enum": ["home", "away"]
+        },
+        "rowKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "minutesSec": { "type": "number" },
+        "plusMinus": { "type": "number" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "gameId", "side", "rowKey", "playerId",
+        "minutesSec", "plusMinus", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -482,6 +613,14 @@
     "/games/{gameId}/events/{eventId}": {
       "schema": { "$ref": "#/entities/GameEvent" },
       "description": "Timeline events, shot chart points, and tags belonging to a parent game."
+    },
+    "/games/{gameId}/manualBoxEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/ManualBoxEntry" },
+      "description": "Manual box score player/team rows belonging to a parent game."
+    },
+    "/games/{gameId}/timelineOfficialStats/{entryId}": {
+      "schema": { "$ref": "#/entities/TimelineOfficialStat" },
+      "description": "Official manual minutes and +/- entries for timeline-tracked games."
     }
   }
 }

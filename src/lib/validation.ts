@@ -21,7 +21,7 @@ export const LIMITS = {
   TEAM_SHORT_MAX: 8,
   SEASON_MAX: 40,
   TEAM_PLAYERS_MAX: 30,
-  GAME_PLAYERS_MAX: 25,
+  GAME_PLAYERS_MAX: 30,
   CUSTOM_STAT_CODE_MAX: 12,
   CUSTOM_STAT_LABEL_MAX: 60,
   GAME_TITLE_MAX: 120,
@@ -151,6 +151,55 @@ function clampNonNegInt(val: unknown, max = 200): number {
   return Math.max(0, Math.min(max, n));
 }
 
+export function clampMinutesSec(val: unknown): number {
+  const n = Math.round(Number(val) || 0);
+  return Math.max(0, Math.min(6000, n));
+}
+
+export function clampPlusMinus(val: unknown): number {
+  const n = Math.round(Number(val) || 0);
+  return Math.max(-200, Math.min(200, n));
+}
+
+export function parseMinutesInput(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  if (trimmed.includes(':')) {
+    const parts = trimmed.split(':');
+    const mins = Math.max(0, parseInt(parts[0] || '0', 10) || 0);
+    const secs = Math.max(0, Math.min(59, parseInt(parts[1] || '0', 10) || 0));
+    return clampMinutesSec(mins * 60 + secs);
+  }
+  const normalized = trimmed.replace(',', '.');
+  const mins = Number(normalized);
+  if (!Number.isFinite(mins) || mins <= 0) return 0;
+  return clampMinutesSec(Math.round(mins * 60));
+}
+
+export function formatMinutesSec(sec?: number | null): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '–';
+  const total = Math.max(0, Math.round(sec));
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+export function formatMinutesInputValue(sec?: number | null): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '';
+  return formatMinutesSec(sec);
+}
+
+export function formatPlusMinus(
+  val?: number | null,
+  showZero = false
+): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '–';
+  const n = Math.round(val);
+  if (n > 0) return `+${n}`;
+  if (n < 0) return `${n}`;
+  return showZero ? '0' : '–';
+}
+
 export function sanitizeManualBoxScoreEntries(
   raw: unknown
 ): ManualBoxScoreEntry[] {
@@ -186,8 +235,10 @@ export function sanitizeManualBoxScoreEntries(
     const playerIdRaw = obj.playerId;
     const playerId =
       playerIdRaw === null || playerIdRaw === undefined || playerIdRaw === ''
-        ? null
-        : sanitizeString(String(playerIdRaw), 128) || null;
+        ? ''
+        : sanitizeString(String(playerIdRaw), 128);
+
+    const isTeamRow = Boolean(obj.isTeamRow);
 
     out.push({
       rowKey,
@@ -195,7 +246,9 @@ export function sanitizeManualBoxScoreEntries(
       displayName: sanitizeString(String(obj.displayName ?? ''), LIMITS.TEAM_NAME_MAX) || 'Spieler',
       jerseyNumber: sanitizeString(String(obj.jerseyNumber ?? ''), LIMITS.JERSEY_MAX),
       position: sanitizeString(String(obj.position ?? ''), 10),
-      isTeamRow: Boolean(obj.isTeamRow),
+      isTeamRow,
+      minutesSec: isTeamRow ? 0 : clampMinutesSec(obj.minutesSec),
+      plusMinus: isTeamRow ? 0 : clampPlusMinus(obj.plusMinus),
       fg2m,
       fg2a,
       fg3m,

@@ -135,13 +135,13 @@ export const GameModal: React.FC<GameModalProps> = ({
       setHomePlayerIds((prev) =>
         prev.includes(playerId)
           ? prev.filter((id) => id !== playerId)
-          : [...prev, playerId].slice(0, 25)
+          : [...prev, playerId].slice(0, 30)
       );
     } else {
       setAwayPlayerIds((prev) =>
         prev.includes(playerId)
           ? prev.filter((id) => id !== playerId)
-          : [...prev, playerId].slice(0, 25)
+          : [...prev, playerId].slice(0, 30)
       );
     }
   };

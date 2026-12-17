@@ -28,7 +28,21 @@ interface PlaybookStatsPanelProps {
   onOpenPlayClips?: (row: PlayStatsRow) => void;
 }
 
-type SortKey = 'evaluatedRuns' | 'successRatePct' | 'ppp' | 'ptsPerTsa' | 'pts';
+type SortKey =
+  | 'playName'
+  | 'evaluatedRuns'
+  | 'successRatePct'
+  | 'ppp'
+  | 'pts'
+  | 'tsa'
+  | 'ptsPerTsa'
+  | 'efgPct'
+  | 'fg3Pct'
+  | 'ast'
+  | 'tov'
+  | 'oreb';
+
+type SortDir = 'asc' | 'desc';
 
 export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
   ({
@@ -46,6 +60,21 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
   }) => {
     const [teamFilter, setTeamFilter] = useState<'all' | 'home' | 'away'>('all');
     const [sortKey, setSortKey] = useState<SortKey>('evaluatedRuns');
+    const [sortDir, setSortDir] = useState<SortDir>('desc');
+
+    const handleSelectSort = (key: SortKey, isQuickChip = false) => {
+      if (isQuickChip) {
+        setSortKey(key);
+        setSortDir('desc');
+        return;
+      }
+      if (sortKey === key) {
+        setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+      } else {
+        setSortKey(key);
+        setSortDir(key === 'playName' ? 'asc' : 'desc');
+      }
+    };
 
     const scopedEvents = useMemo(() => {
       if (!showTeamToggle || teamFilter === 'all') return events;
@@ -54,26 +83,61 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
 
     const rows = useMemo(() => {
       const base = computePlaybookStats(scopedEvents);
-      return [...base].sort((a, b) => {
-        if (sortKey === 'successRatePct') {
-          const av = a.successRatePct ?? -1;
-          const bv = b.successRatePct ?? -1;
-          if (bv !== av) return bv - av;
-        } else if (sortKey === 'ppp') {
-          if (b.ppp !== a.ppp) return b.ppp - a.ppp;
-        } else if (sortKey === 'ptsPerTsa') {
-          const av = a.ptsPerTsa ?? -1;
-          const bv = b.ptsPerTsa ?? -1;
-          if (bv !== av) return bv - av;
-        } else if (sortKey === 'pts') {
-          if (b.pts !== a.pts) return b.pts - a.pts;
-        } else {
-          if (b.evaluatedRuns !== a.evaluatedRuns) return b.evaluatedRuns - a.evaluatedRuns;
+      const compareNullable = (
+        a: number | null | undefined,
+        b: number | null | undefined,
+        dir: SortDir
+      ) => {
+        const aOk = a !== null && a !== undefined && Number.isFinite(a);
+        const bOk = b !== null && b !== undefined && Number.isFinite(b);
+        if (!aOk && !bOk) return 0;
+        if (!aOk) return 1;
+        if (!bOk) return -1;
+        return dir === 'asc' ? (a as number) - (b as number) : (b as number) - (a as number);
+      };
+
+      const getVal = (row: PlayStatsRow, key: SortKey): number | null => {
+        switch (key) {
+          case 'evaluatedRuns':
+            return row.evaluatedRuns;
+          case 'successRatePct':
+            return row.successRatePct;
+          case 'ppp':
+            return row.evaluatedRuns > 0 ? row.ppp : null;
+          case 'pts':
+            return row.pts;
+          case 'tsa':
+            return row.tsa;
+          case 'ptsPerTsa':
+            return row.ptsPerTsa;
+          case 'efgPct':
+            return row.efgPct;
+          case 'fg3Pct':
+            return row.fg3a > 0 ? row.fg3m / row.fg3a : null;
+          case 'ast':
+            return row.ast;
+          case 'tov':
+            return row.tov;
+          case 'oreb':
+            return row.oreb;
+          default:
+            return null;
         }
+      };
+
+      return [...base].sort((a, b) => {
+        let cmp = 0;
+        if (sortKey === 'playName') {
+          cmp = a.playName.localeCompare(b.playName, 'de');
+          if (sortDir === 'desc') cmp = -cmp;
+        } else {
+          cmp = compareNullable(getVal(a, sortKey), getVal(b, sortKey), sortDir);
+        }
+        if (cmp !== 0) return cmp;
         if (b.evaluatedRuns !== a.evaluatedRuns) return b.evaluatedRuns - a.evaluatedRuns;
         return a.playName.localeCompare(b.playName, 'de');
       });
-    }, [scopedEvents, sortKey]);
+    }, [scopedEvents, sortKey, sortDir]);
 
     const highlights = useMemo(() => {
       const evaluated = rows.filter((r) => r.evaluatedRuns > 0);
@@ -138,7 +202,7 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => setSortKey(opt.key)}
+                  onClick={() => handleSelectSort(opt.key, true)}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     sortKey === opt.key
                       ? 'bg-orange-500 text-white'
@@ -221,28 +285,62 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                  <th className="py-2.5 px-3">Spielzug</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">Ausf.</th>
-                  <th className="py-2.5 px-3 text-right font-mono">Erfolgsquote</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">PPP</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
-                  <th
-                    className="py-2.5 px-2.5 text-right font-mono"
-                    title="True Shooting Attempts (FGA + 0,44 × FTA)"
-                  >
-                    TSA
-                  </th>
-                  <th
-                    className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
-                    title="Punkte pro True Shooting Attempt (PTS / TSA)"
-                  >
-                    PKT/TSA
-                  </th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">FG / eFG%</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">3PT</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono">OREB</th>
+                  {(
+                    [
+                      { key: 'playName', label: 'Spielzug', align: 'left' as const },
+                      { key: 'evaluatedRuns', label: 'Ausf.' },
+                      { key: 'successRatePct', label: 'Erfolgsquote' },
+                      { key: 'ppp', label: 'PPP', title: 'Punkte pro Ausführung' },
+                      { key: 'pts', label: 'PTS' },
+                      { key: 'tsa', label: 'TSA', title: 'True Shooting Attempts (FGA + 0,44 × FTA)' },
+                      {
+                        key: 'ptsPerTsa',
+                        label: 'PKT/TSA',
+                        title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
+                      },
+                      { key: 'efgPct', label: 'FG / eFG%' },
+                      { key: 'fg3Pct', label: '3PT' },
+                      { key: 'ast', label: 'AST' },
+                      { key: 'tov', label: 'TOV' },
+                      { key: 'oreb', label: 'OREB' },
+                    ] as Array<{
+                      key: SortKey;
+                      label: string;
+                      align?: 'left' | 'right';
+                      title?: string;
+                    }>
+                  ).map((col) => {
+                    const active = sortKey === col.key;
+                    const alignLeft = col.align === 'left';
+                    return (
+                      <th
+                        key={col.key}
+                        title={
+                          col.title
+                            ? `${col.title} (Klick zum Sortieren)`
+                            : 'Klick zum Sortieren'
+                        }
+                        className={`py-2.5 ${
+                          alignLeft ? 'px-3 text-left' : 'px-2.5 text-right font-mono'
+                        } whitespace-nowrap select-none`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectSort(col.key)}
+                          className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            alignLeft ? '' : 'justify-end w-full'
+                          } ${active ? 'text-orange-400' : 'text-slate-400 hover:text-slate-100'}`}
+                        >
+                          <span>{col.label}</span>
+                          {active && (
+                            <span className="text-[9px] leading-none" aria-hidden="true">
+                              {sortDir === 'desc' ? '▼' : '▲'}
+                            </span>
+                          )}
+                        </button>
+                      </th>
+                    );
+                  })}
                   {(onSelectPlay || onOpenPlayClips) && (
                     <th className="py-2.5 px-3 text-right">Clips</th>
                   )}

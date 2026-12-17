@@ -206,6 +206,7 @@ service cloud.firestore {
           ])
           && entry.keys().hasOnly([
             'rowKey', 'playerId', 'displayName', 'jerseyNumber', 'position', 'isTeamRow',
+            'minutesSec', 'plusMinus',
             'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
             'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd', 'customCounts'
           ])
@@ -215,6 +216,8 @@ service cloud.firestore {
           && entry.jerseyNumber is string && entry.jerseyNumber.size() <= 6
           && entry.position is string && entry.position.size() <= 10
           && entry.isTeamRow is bool
+          && (!('minutesSec' in entry) || (entry.minutesSec is number && entry.minutesSec >= 0 && entry.minutesSec <= 6000))
+          && (!('plusMinus' in entry) || (entry.plusMinus is number && entry.plusMinus >= -200 && entry.plusMinus <= 200))
           && entry.fg2m is number && entry.fg2m >= 0 && entry.fg2m <= 200
           && entry.fg2a is number && entry.fg2a >= entry.fg2m && entry.fg2a <= 300
           && entry.fg3m is number && entry.fg3m >= 0 && entry.fg3m <= 200
@@ -267,25 +270,25 @@ service cloud.firestore {
           && data.homeTeamName is string && data.homeTeamName.size() >= 1 && data.homeTeamName.size() <= 80
           && data.homeTeamColor is string && data.homeTeamColor.size() == 7
           && data.homeTrackingMode in ['players', 'team_only']
-          && data.homePlayerIds is list && data.homePlayerIds.size() <= 25
+          && data.homePlayerIds is list && data.homePlayerIds.size() <= 30
           && data.awayTeamId is string && data.awayTeamId.size() <= 128
           && data.awayTeamName is string && data.awayTeamName.size() >= 1 && data.awayTeamName.size() <= 80
           && data.awayTeamColor is string && data.awayTeamColor.size() == 7
           && data.awayTrackingMode in ['players', 'team_only']
-          && data.awayPlayerIds is list && data.awayPlayerIds.size() <= 25
+          && data.awayPlayerIds is list && data.awayPlayerIds.size() <= 30
           && data.notes is string && data.notes.size() <= 1000
-          && (!('manualBoxScore' in data) || data.manualBoxScore is bool)
-          && (!('manualHomeBoxScore' in data) || (
+          && (!('manualBoxScore' in data) || data.manualBoxScore == null || data.manualBoxScore is bool)
+          && (!('manualHomeBoxScore' in data) || data.manualHomeBoxScore == null || (
             data.manualHomeBoxScore is list
             && data.manualHomeBoxScore.size() <= 30
             && (data.manualHomeBoxScore.size() == 0 || isValidManualBoxEntry(data.manualHomeBoxScore[0]))
           ))
-          && (!('manualAwayBoxScore' in data) || (
+          && (!('manualAwayBoxScore' in data) || data.manualAwayBoxScore == null || (
             data.manualAwayBoxScore is list
             && data.manualAwayBoxScore.size() <= 30
             && (data.manualAwayBoxScore.size() == 0 || isValidManualBoxEntry(data.manualAwayBoxScore[0]))
           ))
-          && (!('quarterEndMarkers' in data) || isValidQuarterEndMarkers(data.quarterEndMarkers))
+          && (!('quarterEndMarkers' in data) || data.quarterEndMarkers == null || isValidQuarterEndMarkers(data.quarterEndMarkers))
           && data.createdAt is timestamp
           && data.updatedAt is timestamp;
       }
@@ -380,6 +383,133 @@ service cloud.firestore {
             'tags', 'shotClassifications', 'playOutcome', 'turnoverReason', 'note', 'timestampSec', 'quarter', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+      }
+
+      match /manualBoxEntries/{entryId} {
+        function isValidManualBoxEntryDoc(data, parentGameId) {
+          return data.keys().hasAll([
+              'ownerId', 'gameId', 'side', 'sortOrder', 'rowKey', 'playerId',
+              'displayName', 'jerseyNumber', 'position', 'isTeamRow',
+              'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
+              'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd',
+              'customCounts', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'ownerId', 'gameId', 'side', 'sortOrder', 'rowKey', 'playerId',
+              'displayName', 'jerseyNumber', 'position', 'isTeamRow',
+              'minutesSec', 'plusMinus',
+              'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
+              'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd',
+              'customCounts', 'createdAt', 'updatedAt'
+            ])
+            && data.ownerId == request.auth.uid
+            && data.gameId == parentGameId
+            && data.side in ['home', 'away']
+            && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100
+            && data.rowKey is string && data.rowKey.size() >= 1 && data.rowKey.size() <= 128
+            && data.playerId is string && data.playerId.size() <= 128
+            && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+            && data.jerseyNumber is string && data.jerseyNumber.size() <= 6
+            && data.position is string && data.position.size() <= 10
+            && data.isTeamRow is bool
+            && (!('minutesSec' in data) || (data.minutesSec is number && data.minutesSec >= 0 && data.minutesSec <= 6000))
+            && (!('plusMinus' in data) || (data.plusMinus is number && data.plusMinus >= -200 && data.plusMinus <= 200))
+            && data.fg2m is number && data.fg2m >= 0 && data.fg2m <= 200
+            && data.fg2a is number && data.fg2a >= data.fg2m && data.fg2a <= 300
+            && data.fg3m is number && data.fg3m >= 0 && data.fg3m <= 200
+            && data.fg3a is number && data.fg3a >= data.fg3m && data.fg3a <= 300
+            && data.ftm is number && data.ftm >= 0 && data.ftm <= 200
+            && data.fta is number && data.fta >= data.ftm && data.fta <= 300
+            && data.oreb is number && data.oreb >= 0 && data.oreb <= 200
+            && data.dreb is number && data.dreb >= 0 && data.dreb <= 200
+            && data.ast is number && data.ast >= 0 && data.ast <= 200
+            && data.stl is number && data.stl >= 0 && data.stl <= 200
+            && data.blk is number && data.blk >= 0 && data.blk <= 200
+            && data.tov is number && data.tov >= 0 && data.tov <= 200
+            && data.pf is number && data.pf >= 0 && data.pf <= 200
+            && data.fd is number && data.fd >= 0 && data.fd <= 200
+            && data.customCounts is map && data.customCounts.size() <= 50
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(gameId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && isValidManualBoxEntryDoc(request.resource.data, gameId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && resource.data.ownerId == request.auth.uid
+          && isValidManualBoxEntryDoc(request.resource.data, gameId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.gameId == resource.data.gameId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'side', 'sortOrder', 'rowKey', 'playerId', 'displayName', 'jerseyNumber', 'position',
+            'isTeamRow', 'minutesSec', 'plusMinus', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
+            'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd', 'customCounts', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+      }
+
+      match /timelineOfficialStats/{entryId} {
+        function isValidTimelineOfficialStatDoc(data, parentGameId) {
+          return data.keys().hasAll([
+              'ownerId', 'gameId', 'side', 'rowKey', 'playerId',
+              'minutesSec', 'plusMinus', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'ownerId', 'gameId', 'side', 'rowKey', 'playerId',
+              'minutesSec', 'plusMinus', 'createdAt', 'updatedAt'
+            ])
+            && data.ownerId == request.auth.uid
+            && data.gameId == parentGameId
+            && data.side in ['home', 'away']
+            && data.rowKey is string && data.rowKey.size() >= 1 && data.rowKey.size() <= 128
+            && data.playerId is string && data.playerId.size() <= 128
+            && data.minutesSec is number && data.minutesSec >= 0 && data.minutesSec <= 6000
+            && data.plusMinus is number && data.plusMinus >= -200 && data.plusMinus <= 200
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(gameId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && isValidTimelineOfficialStatDoc(request.resource.data, gameId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
+          && resource.data.ownerId == request.auth.uid
+          && isValidTimelineOfficialStatDoc(request.resource.data, gameId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.gameId == resource.data.gameId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'side', 'rowKey', 'playerId', 'minutesSec', 'plusMinus', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
           && resource.data.ownerId == request.auth.uid
           && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
       }

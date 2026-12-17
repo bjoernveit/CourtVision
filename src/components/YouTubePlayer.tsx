@@ -6,12 +6,14 @@ import React, {
   useState,
 } from 'react';
 import {
+  AlertCircle,
   ExternalLink,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
   RotateCw,
-  AlertCircle,
 } from 'lucide-react';
 import { formatVideoTime } from '../lib/validation';
 import type { Quarter } from '../types/basketball';
@@ -78,6 +80,8 @@ interface YouTubePlayerProps {
   initialStartSec?: number;
   autoPlayOnReady?: boolean;
   liveScore?: LiveVideoScore | null;
+  fullscreenStatBar?: React.ReactNode;
+  onFullscreenElementChange?: (el: HTMLElement | null) => void;
   onTimeUpdate?: (currentSec: number, durationSec: number, isPlaying: boolean) => void;
 }
 
@@ -110,7 +114,20 @@ const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export const YouTubePlayer = React.memo(
   forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-    ({ videoId, youtubeUrl, initialStartSec, autoPlayOnReady, liveScore, onTimeUpdate }, ref) => {
+    (
+      {
+        videoId,
+        youtubeUrl,
+        initialStartSec,
+        autoPlayOnReady,
+        liveScore,
+        fullscreenStatBar,
+        onFullscreenElementChange,
+        onTimeUpdate,
+      },
+      ref
+    ) => {
+      const wrapperRef = useRef<HTMLDivElement | null>(null);
       const containerRef = useRef<HTMLDivElement | null>(null);
       const playerRef = useRef<YTPlayerInstance | null>(null);
       const [ready, setReady] = useState(false);
@@ -119,9 +136,12 @@ export const YouTubePlayer = React.memo(
       const [duration, setDuration] = useState(0);
       const [playbackRate, setPlaybackRate] = useState(1);
       const [embedError, setEmbedError] = useState<string | null>(null);
+      const [isFullscreen, setIsFullscreen] = useState(false);
 
       const onTimeUpdateRef = useRef(onTimeUpdate);
       onTimeUpdateRef.current = onTimeUpdate;
+      const onFullscreenElementChangeRef = useRef(onFullscreenElementChange);
+      onFullscreenElementChangeRef.current = onFullscreenElementChange;
       const initialStartSecRef = useRef(initialStartSec);
       initialStartSecRef.current = initialStartSec;
       const autoPlayOnReadyRef = useRef(autoPlayOnReady);
@@ -170,12 +190,14 @@ export const YouTubePlayer = React.memo(
           playerRef.current = new window.YT.Player(targetEl, {
             videoId,
             playerVars: {
+              controls: 0,
+              disablekb: 1,
               rel: 0,
               modestbranding: 1,
               playsinline: 1,
               enablejsapi: 1,
               iv_load_policy: 3,
-              fs: 1,
+              fs: 0,
               origin: window.location.origin,
               ...(startAt > 0 ? { start: startAt } : {}),
             },
@@ -282,6 +304,29 @@ export const YouTubePlayer = React.memo(
         }
       };
 
+      useEffect(() => {
+        const onFsChange = () => {
+          const active = document.fullscreenElement === wrapperRef.current;
+          setIsFullscreen(active);
+          onFullscreenElementChangeRef.current?.(active ? wrapperRef.current : null);
+        };
+        document.addEventListener('fullscreenchange', onFsChange);
+        return () => {
+          document.removeEventListener('fullscreenchange', onFsChange);
+          onFullscreenElementChangeRef.current?.(null);
+        };
+      }, []);
+
+      const toggleFullscreen = () => {
+        const el = wrapperRef.current;
+        if (!el) return;
+        if (document.fullscreenElement === el) {
+          void document.exitFullscreen?.();
+        } else {
+          void el.requestFullscreen?.();
+        }
+      };
+
       useImperativeHandle(ref, () => ({
         seekTo: (seconds: number, autoPlay = true) => {
           const p = playerRef.current;
@@ -302,12 +347,33 @@ export const YouTubePlayer = React.memo(
       }));
 
       return (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden [contain:layout_style]">
+        <div
+          ref={wrapperRef}
+          className={
+            isFullscreen
+              ? 'flex flex-col h-screen w-screen bg-black'
+              : 'bg-slate-900 border border-slate-800 rounded-xl overflow-hidden [contain:layout_style]'
+          }
+        >
           {/* 16:9 YouTube Container */}
-          <div className="relative aspect-video w-full bg-black [contain:strict]">
+          <div
+            className={
+              isFullscreen
+                ? 'relative flex-1 min-h-0 w-full bg-black'
+                : 'relative aspect-video w-full bg-black [contain:strict]'
+            }
+          >
             <div ref={containerRef} className="w-full h-full [&>iframe]:w-full [&>iframe]:h-full" />
+            {ready && !embedError && (
+              <div
+                onClick={togglePlay}
+                onDoubleClick={toggleFullscreen}
+                title={isPlaying ? 'Klick zum Pausieren (Doppelklick: Vollbild)' : 'Klick zum Abspielen (Doppelklick: Vollbild)'}
+                className="absolute inset-0 z-10 cursor-pointer bg-transparent select-none"
+              />
+            )}
             {embedError && (
-              <div className="absolute inset-0 bg-slate-950/95 flex flex-col items-center justify-center p-6 text-center gap-3">
+              <div className="absolute inset-0 z-20 bg-slate-950/95 flex flex-col items-center justify-center p-6 text-center gap-3">
                 <AlertCircle className="w-8 h-8 text-amber-400" />
                 <p className="text-sm text-slate-200 max-w-md">{embedError}</p>
                 <a
@@ -367,6 +433,13 @@ export const YouTubePlayer = React.memo(
                   {liveScore.quarterHomeScore}:{liveScore.quarterAwayScore}
                 </span>
               </div>
+            </div>
+          )}
+
+          {/* Fullscreen Quick-Stat Bar */}
+          {isFullscreen && fullscreenStatBar && (
+            <div className="bg-slate-950/95 border-t border-slate-800 px-3 py-2">
+              {fullscreenStatBar}
             </div>
           )}
 
@@ -435,22 +508,36 @@ export const YouTubePlayer = React.memo(
               </span>
             </div>
 
-            {/* Playback Speed */}
-            <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-slate-800">
-              {RATES.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => handleRateChange(r)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 ${
-                    playbackRate === r
-                      ? 'bg-slate-800 text-orange-400 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {r}x
-                </button>
-              ))}
+            {/* Playback Speed + Fullscreen */}
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-slate-800">
+                {RATES.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => handleRateChange(r)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 ${
+                      playbackRate === r
+                        ? 'bg-slate-800 text-orange-400 font-semibold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {r}x
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'Vollbild beenden' : 'Vollbild'}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors shrink-0"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
             </div>
           </div>
         </div>

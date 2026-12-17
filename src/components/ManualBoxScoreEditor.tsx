@@ -26,10 +26,15 @@ import {
   manualEntryToBoxScoreRow,
 } from '../lib/stats';
 import {
+  clampMinutesSec,
+  clampPlusMinus,
   DEFAULT_PTS_PER_TSA_COLORS,
   DEFAULT_PTS_PER_TSA_THRESHOLDS,
+  formatMinutesSec,
   MANUAL_BOX_ROWS_MAX,
 } from '../lib/validation';
+import { getLastManualBoxRuleDiagnosis } from '../lib/firestoreService';
+import { MinutesInput } from './MinutesInput';
 
 interface ManualBoxScoreEditorProps {
   game: Game;
@@ -53,6 +58,8 @@ function createBlankPlayerEntry(player: Player): ManualBoxScoreEntry {
     jerseyNumber: player.jerseyNumber || '',
     position: player.position || '',
     isTeamRow: false,
+    minutesSec: 0,
+    plusMinus: 0,
     fg2m: 0,
     fg2a: 0,
     fg3m: 0,
@@ -90,6 +97,8 @@ function createBlankTeamEntry(
     jerseyNumber: 'TM',
     position: '',
     isTeamRow: true,
+    minutesSec: 0,
+    plusMinus: 0,
     fg2m: 0,
     fg2a: 0,
     fg3m: 0,
@@ -173,6 +182,8 @@ function normalizeEntriesForSave(
     const fta = Math.max(ftm, Math.round(e.fta || 0));
     return {
       ...e,
+      minutesSec: e.isTeamRow ? 0 : clampMinutesSec(e.minutesSec),
+      plusMinus: e.isTeamRow ? 0 : clampPlusMinus(e.plusMinus),
       fg2m,
       fg2a,
       fg3m,
@@ -225,6 +236,7 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
   );
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [diagMsg, setDiagMsg] = useState('');
 
   const visibleCustomStats = useMemo(
     () => customStats.filter((c) => c.includeInBoxScore),
@@ -266,6 +278,35 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
         if (field === 'ftm') next.fta = Math.max(next.fta, parsed);
         return next;
       })
+    );
+  };
+
+  const updateMinutesSec = (
+    side: 'home' | 'away',
+    rowKey: string,
+    minutesSec: number
+  ) => {
+    const setter = side === 'home' ? setHomeEntries : setAwayEntries;
+    setter((prev) =>
+      prev.map((entry) =>
+        entry.rowKey === rowKey
+          ? { ...entry, minutesSec: clampMinutesSec(minutesSec) }
+          : entry
+      )
+    );
+  };
+
+  const updatePlusMinus = (
+    side: 'home' | 'away',
+    rowKey: string,
+    rawValue: string
+  ) => {
+    const parsed = rawValue === '' ? 0 : clampPlusMinus(rawValue);
+    const setter = side === 'home' ? setHomeEntries : setAwayEntries;
+    setter((prev) =>
+      prev.map((entry) =>
+        entry.rowKey === rowKey ? { ...entry, plusMinus: parsed } : entry
+      )
     );
   };
 
@@ -345,6 +386,7 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
 
   const handleSave = async () => {
     setErrorMsg('');
+    setDiagMsg('');
     setSaving(true);
     try {
       await onSave(
@@ -355,6 +397,7 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
       setErrorMsg(
         err instanceof Error ? err.message : 'Box Score konnte nicht gespeichert werden.'
       );
+      setDiagMsg(getLastManualBoxRuleDiagnosis());
     } finally {
       setSaving(false);
     }
@@ -371,6 +414,8 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
       jerseyNumber: '',
       position: '',
       isTeamRow: true,
+      minutesSec: 0,
+      plusMinus: 0,
       pts: 0,
       fgm: 0,
       fga: 0,
@@ -396,6 +441,9 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
     };
 
     for (const r of rows) {
+      if (!r.isTeamRow) {
+        total.minutesSec += r.minutesSec;
+      }
       total.pts += r.pts;
       total.fgm += r.fgm;
       total.fga += r.fga;
@@ -426,14 +474,27 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
     return { rows, total };
   };
 
+  const homeSummary = useMemo(
+    () => computeSummary(homeEntries),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [homeEntries, customStats, playersById]
+  );
+  const awaySummary = useMemo(
+    () => computeSummary(awayEntries),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [awayEntries, customStats, playersById]
+  );
+
   const renderSideTable = (
     side: 'home' | 'away',
     teamName: string,
     teamColor: string,
     entries: ManualBoxScoreEntry[],
-    hasTimelineEvents: boolean
+    hasTimelineEvents: boolean,
+    summary: { rows: BoxScoreRow[]; total: BoxScoreRow }
   ) => {
-    const { rows, total } = computeSummary(entries);
+    const { rows, total } = summary;
+    const hasPlayerRows = entries.some((e) => !e.isTeamRow);
     const usedPlayerIds = new Set(
       entries.filter((e) => !e.isTeamRow && e.playerId).map((e) => e.playerId!)
     );
@@ -551,6 +612,16 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
                     {cs.code}
                   </th>
                 ))}
+                {hasPlayerRows && (
+                  <>
+                    <th className="py-2 px-1.5 text-right font-mono" title="Gespielte Minuten (MM:SS oder Minuten)">
+                      MIN
+                    </th>
+                    <th className="py-2 px-1.5 text-right font-mono" title="Plus/Minus (+/-)">
+                      +/-
+                    </th>
+                  </>
+                )}
                 <th className="py-2 px-2 text-right font-mono" />
               </tr>
             </thead>
@@ -558,7 +629,7 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
               {entries.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={21 + visibleCustomStats.length}
+                    colSpan={(hasPlayerRows ? 23 : 21) + visibleCustomStats.length}
                     className="py-6 text-center text-xs text-slate-500"
                   >
                     Keine Zeilen vorhanden. Füge Spieler oder eine Team-Zeile hinzu.
@@ -808,6 +879,42 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
                         </td>
                       ))}
 
+                      {hasPlayerRows &&
+                        (entry.isTeamRow ? (
+                          <>
+                            <td className="py-1.5 px-1 text-right font-mono text-xs text-slate-600">
+                              –
+                            </td>
+                            <td className="py-1.5 px-1 text-right font-mono text-xs text-slate-600">
+                              –
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="py-1.5 px-1">
+                              <MinutesInput
+                                valueSec={entry.minutesSec ?? 0}
+                                onChangeSec={(sec) =>
+                                  updateMinutesSec(side, entry.rowKey, sec)
+                                }
+                                className="w-16 bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-right font-mono tabular-nums text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                              />
+                            </td>
+                            <td className="py-1.5 px-1">
+                              <input
+                                type="number"
+                                min={-200}
+                                max={200}
+                                value={entry.plusMinus ?? 0}
+                                onChange={(e) =>
+                                  updatePlusMinus(side, entry.rowKey, e.target.value)
+                                }
+                                className={inputClass}
+                              />
+                            </td>
+                          </>
+                        ))}
+
                       <td className="py-1.5 px-2 text-right">
                         <button
                           type="button"
@@ -875,6 +982,16 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
                       {total.customCounts[cs.id] || 0}
                     </td>
                   ))}
+                  {hasPlayerRows && (
+                    <>
+                      <td className="py-2 px-1.5 text-right text-slate-300">
+                        {formatMinutesSec(total.minutesSec)}
+                      </td>
+                      <td className="py-2 px-1.5 text-right text-slate-500">
+                        –
+                      </td>
+                    </>
+                  )}
                   <td />
                 </tr>
               )}
@@ -917,9 +1034,16 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
       </div>
 
       {errorMsg && (
-        <div className="bg-rose-500/10 border border-rose-500/40 rounded-lg px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
+        <div className="bg-rose-500/10 border border-rose-500/40 rounded-lg px-3.5 py-2.5 text-xs text-rose-300 space-y-1">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="break-all">{errorMsg}</span>
+          </div>
+          {diagMsg && (
+            <div className="pl-6 text-[11px] text-rose-200/90 font-mono break-all">
+              Diagnose: {diagMsg}
+            </div>
+          )}
         </div>
       )}
 
@@ -928,7 +1052,8 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
         game.homeTeamName,
         game.homeTeamColor,
         homeEntries,
-        homeHasTimelineEvents
+        homeHasTimelineEvents,
+        homeSummary
       )}
 
       {renderSideTable(
@@ -936,7 +1061,8 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
         game.awayTeamName,
         game.awayTeamColor,
         awayEntries,
-        awayHasTimelineEvents
+        awayHasTimelineEvents,
+        awaySummary
       )}
 
       <div className="flex items-center justify-end gap-2">

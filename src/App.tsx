@@ -26,15 +26,18 @@ import {
   fetchCustomStats,
   fetchGameEvents,
   fetchGames,
+  fetchManualBoxEntries,
   fetchPlayers,
   fetchShotClassifications,
   fetchTeams,
+  fetchTimelineOfficialStats,
   fetchUserSettings,
   saveCustomStat,
   saveGame,
   savePlayer,
   saveShotClassification,
   saveTeam,
+  saveTimelineOfficialStats,
   saveUserSettings,
   seedDefaultShotClassifications,
   seedSampleWorkspace,
@@ -68,6 +71,7 @@ import type {
   ShotClassification,
   Team,
   TeamSide,
+  TimelineOfficialStatsMap,
   TrackingMode,
   UserSettings,
 } from './types/basketball';
@@ -168,8 +172,33 @@ function AppShell() {
       if (!user?.uid) return;
       setLoadingEvents(true);
       try {
-        const list = await fetchGameEvents(user.uid, gameId);
+        const [list, manualRes, timelineOfficial] = await Promise.all([
+          fetchGameEvents(user.uid, gameId),
+          fetchManualBoxEntries(user.uid, gameId),
+          fetchTimelineOfficialStats(user.uid, gameId),
+        ]);
         setEventsByGame((prev) => ({ ...prev, [gameId]: list }));
+        if (manualRes.hasEntries || timelineOfficial) {
+          setGames((prev) =>
+            prev.map((g) =>
+              g.id === gameId
+                ? {
+                    ...g,
+                    ...(manualRes.hasEntries
+                      ? {
+                          manualBoxScore: g.manualBoxScore ?? true,
+                          manualHomeBoxScore: manualRes.home,
+                          manualAwayBoxScore: manualRes.away,
+                        }
+                      : {}),
+                    ...(timelineOfficial
+                      ? { timelineOfficialStats: timelineOfficial }
+                      : {}),
+                  }
+                : g
+            )
+          );
+        }
       } finally {
         setLoadingEvents(false);
       }
@@ -199,10 +228,19 @@ function AppShell() {
     let cancelled = false;
     setLoadingAllEvents(true);
     void Promise.all(
-      missing.map(async (g) => ({
-        gameId: g.id,
-        events: await fetchGameEvents(user.uid, g.id),
-      }))
+      missing.map(async (g) => {
+        const [events, manualRes, timelineOfficial] = await Promise.all([
+          fetchGameEvents(user.uid, g.id),
+          fetchManualBoxEntries(user.uid, g.id),
+          fetchTimelineOfficialStats(user.uid, g.id),
+        ]);
+        return {
+          gameId: g.id,
+          events,
+          manualRes,
+          timelineOfficial,
+        };
+      })
     )
       .then((results) => {
         if (cancelled) return;
@@ -213,6 +251,32 @@ function AppShell() {
           }
           return next;
         });
+        const manualMap = new Map(
+          results
+            .filter((r) => r.manualRes.hasEntries || r.timelineOfficial)
+            .map((r) => [r.gameId, r])
+        );
+        if (manualMap.size > 0) {
+          setGames((prev) =>
+            prev.map((g) => {
+              const item = manualMap.get(g.id);
+              if (!item) return g;
+              return {
+                ...g,
+                ...(item.manualRes.hasEntries
+                  ? {
+                      manualBoxScore: g.manualBoxScore ?? true,
+                      manualHomeBoxScore: item.manualRes.home,
+                      manualAwayBoxScore: item.manualRes.away,
+                    }
+                  : {}),
+                ...(item.timelineOfficial
+                  ? { timelineOfficialStats: item.timelineOfficial }
+                  : {}),
+              };
+            })
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingAllEvents(false);
@@ -332,7 +396,11 @@ function AppShell() {
       manualAwayBoxScore?: ManualBoxScoreEntry[];
     }
   ) => {
-    const saved = await updateGameManualBoxScore(gameId, updates);
+    const currentGame = games.find((g) => g.id === gameId);
+    const saved = await updateGameManualBoxScore(gameId, updates, {
+      uid: user?.uid,
+      currentManualBoxScore: currentGame?.manualBoxScore,
+    });
     setGames((prev) =>
       prev.map((g) =>
         g.id === gameId
@@ -361,6 +429,19 @@ function AppShell() {
     setGames((prev) =>
       prev.map((g) =>
         g.id === gameId ? { ...g, quarterEndMarkers: saved } : g
+      )
+    );
+  };
+
+  const handleUpdateTimelineOfficialStats = async (
+    gameId: string,
+    stats: TimelineOfficialStatsMap
+  ) => {
+    if (!user?.uid) return;
+    const saved = await saveTimelineOfficialStats(user.uid, gameId, stats);
+    setGames((prev) =>
+      prev.map((g) =>
+        g.id === gameId ? { ...g, timelineOfficialStats: saved } : g
       )
     );
   };
@@ -1285,6 +1366,9 @@ function AppShell() {
             onAddTurnoverReason={handleAddTurnoverReason}
             onUpdateManualBoxScore={(updates) =>
               handleUpdateManualBoxScore(activeGame.id, updates)
+            }
+            onUpdateTimelineOfficialStats={(stats) =>
+              handleUpdateTimelineOfficialStats(activeGame.id, stats)
             }
             onUpdateQuarterEndMarkers={(markers) =>
               handleUpdateQuarterEndMarkers(activeGame.id, markers)

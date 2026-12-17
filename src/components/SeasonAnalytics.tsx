@@ -12,6 +12,7 @@ import type {
 import {
   computeMultiGameAnalytics,
   computeShotClassificationStats,
+  formatAdvancedPct,
   formatPct,
   formatPtsPerTsa,
   formatTsa,
@@ -24,6 +25,7 @@ import {
 import {
   DEFAULT_PTS_PER_TSA_COLORS,
   DEFAULT_PTS_PER_TSA_THRESHOLDS,
+  formatMinutesSec,
 } from '../lib/validation';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
@@ -59,15 +61,20 @@ type TrendMetric =
   | 'ast'
   | 'pir';
 
-const METRIC_OPTIONS: { key: TrendMetric; label: string; unit: string }[] = [
-  { key: 'pts', label: 'Punkte (PTS)', unit: 'PTS' },
-  { key: 'ptsPerTsa', label: 'Punkte pro TSA (PKT/TSA)', unit: 'PKT/TSA' },
-  { key: 'tsa', label: 'True Shooting Attempts (TSA)', unit: 'TSA' },
-  { key: 'fgPct', label: 'Feldwurfquote (FG%)', unit: '%' },
-  { key: 'fg3Pct', label: 'Dreierquote (3P%)', unit: '%' },
-  { key: 'reb', label: 'Rebounds (REB)', unit: 'REB' },
-  { key: 'ast', label: 'Assists (AST)', unit: 'AST' },
-  { key: 'pir', label: 'Effizienz (EFF)', unit: 'EFF' },
+const METRIC_OPTIONS: {
+  key: TrendMetric;
+  label: string;
+  shortLabel: string;
+  unit: string;
+}[] = [
+  { key: 'pts', label: 'Punkte (PTS)', shortLabel: 'PTS', unit: 'PTS' },
+  { key: 'ptsPerTsa', label: 'Punkte pro TSA (PKT/TSA)', shortLabel: 'PKT/TSA', unit: 'PKT/TSA' },
+  { key: 'tsa', label: 'True Shooting Attempts (TSA)', shortLabel: 'TSA', unit: 'TSA' },
+  { key: 'fgPct', label: 'Feldwurfquote (FG%)', shortLabel: 'FG%', unit: '%' },
+  { key: 'fg3Pct', label: 'Dreierquote (3P%)', shortLabel: '3P%', unit: '%' },
+  { key: 'reb', label: 'Rebounds (REB)', shortLabel: 'REB', unit: 'REB' },
+  { key: 'ast', label: 'Assists (AST)', shortLabel: 'AST', unit: 'AST' },
+  { key: 'pir', label: 'Effizienz (EFF)', shortLabel: 'EFF', unit: 'EFF' },
 ];
 
 export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
@@ -99,6 +106,20 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
   const [selectedClassFilters, setSelectedClassFilters] = useState<string[]>([]);
   const [selectedPlayFilter, setSelectedPlayFilter] = useState<string>('');
   const [showOpponentBoxScores, setShowOpponentBoxScores] = useState<boolean>(true);
+  const [boxScoreStatMode, setBoxScoreStatMode] = useState<'standard' | 'advanced'>('standard');
+  const [playerStatMode, setPlayerStatMode] = useState<'standard' | 'advanced'>('standard');
+  const [playerSort, setPlayerSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({
+    key: 'ptsTotal',
+    dir: 'desc',
+  });
+  const [classSort, setClassSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({
+    key: 'fgm',
+    dir: 'desc',
+  });
+  const [turnoverSort, setTurnoverSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({
+    key: 'count',
+    dir: 'desc',
+  });
   const [collapsedGameIds, setCollapsedGameIds] = useState<Record<string, boolean>>({});
   const [clipModal, setClipModal] = useState<{
     title: string;
@@ -559,10 +580,222 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
   const activeMetricMeta = METRIC_OPTIONS.find((m) => m.key === metric)!;
   const visibleCustomStats = customStats.filter((c) => c.includeInBoxScore);
 
+  const togglePlayerSort = (key: string) => {
+    setPlayerSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+        : { key, dir: key === 'name' ? 'asc' : 'desc' }
+    );
+  };
+
+  const toggleClassSort = (key: string) => {
+    setClassSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+        : { key, dir: key === 'label' ? 'asc' : 'desc' }
+    );
+  };
+
+  const toggleTurnoverSort = (key: string) => {
+    setTurnoverSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+        : { key, dir: key === 'reason' ? 'asc' : 'desc' }
+    );
+  };
+
+  const compareNullable = (
+    a: number | null | undefined,
+    b: number | null | undefined,
+    dir: 'asc' | 'desc'
+  ) => {
+    const aOk = a !== null && a !== undefined && Number.isFinite(a);
+    const bOk = b !== null && b !== undefined && Number.isFinite(b);
+    if (!aOk && !bOk) return 0;
+    if (!aOk) return 1;
+    if (!bOk) return -1;
+    return dir === 'asc' ? (a as number) - (b as number) : (b as number) - (a as number);
+  };
+
+  const sortedPlayerAverages = useMemo(() => {
+    const getVal = (row: (typeof playerAverages)[number], key: string): number | null => {
+      switch (key) {
+        case 'gamesPlayed':
+          return row.gamesPlayed;
+        case 'minutesSecAvg':
+          return row.minutesGames > 0 ? row.minutesSecAvg : null;
+        case 'plusMinusAvg':
+          return row.plusMinusAvg;
+        case 'ptsTotal':
+          return row.ptsTotal;
+        case 'ppg':
+          return row.ppg;
+        case 'rpg':
+          return row.rpg;
+        case 'apg':
+          return row.apg;
+        case 'spg':
+          return row.spg;
+        case 'bpg':
+          return row.bpg;
+        case 'tpg':
+          return row.tpg;
+        case 'fdpg':
+          return row.fdpg;
+        case 'fgPct':
+          return row.fga > 0 ? row.fgm / row.fga : null;
+        case 'fg3Pct':
+          return row.fg3a > 0 ? row.fg3m / row.fg3a : null;
+        case 'ftPct':
+          return row.fta > 0 ? row.ftm / row.fta : null;
+        case 'tsaPg':
+          return row.tsaPg;
+        case 'ptsPerTsa':
+          return row.ptsPerTsa;
+        case 'pirAvg':
+          return row.pirAvg;
+        case 'threePAr':
+          return row.advanced.threePAr;
+        case 'astPct':
+          return row.advanced.astPct;
+        case 'orbPct':
+          return row.advanced.orbPct;
+        case 'drbPct':
+          return row.advanced.drbPct;
+        case 'rebPct':
+          return row.advanced.rebPct;
+        case 'blkPct':
+          return row.advanced.blkPct;
+        case 'stlPct':
+          return row.advanced.stlPct;
+        case 'tovPct':
+          return row.advanced.tovPct;
+        case 'usgPct':
+          return row.advanced.usgPct;
+        default:
+          if (key.startsWith('custom_')) {
+            return row.customTotals[key.slice('custom_'.length)] || 0;
+          }
+          return row.ptsTotal;
+      }
+    };
+
+    return [...playerAverages].sort((a, b) => {
+      let cmp = 0;
+      if (playerSort.key === 'name') {
+        cmp = a.name.localeCompare(b.name, 'de');
+        if (playerSort.dir === 'desc') cmp = -cmp;
+      } else {
+        cmp = compareNullable(
+          getVal(a, playerSort.key),
+          getVal(b, playerSort.key),
+          playerSort.dir
+        );
+      }
+      if (cmp !== 0) return cmp;
+      if (b.ptsTotal !== a.ptsTotal) return b.ptsTotal - a.ptsTotal;
+      return a.name.localeCompare(b.name, 'de');
+    });
+  }, [playerAverages, playerSort]);
+
+  const sortedClassificationGroups = useMemo(() => {
+    const getVal = (
+      row: (typeof groupedClassificationBreakdown)[number]['rows'][number],
+      key: string
+    ): number | null => {
+      switch (key) {
+        case 'fgm':
+          return row.fgm;
+        case 'fgPct':
+          return row.fga > 0 ? row.fgm / row.fga : null;
+        case 'fg2Pct':
+          return row.fg2a > 0 ? row.fg2m / row.fg2a : null;
+        case 'fg3Pct':
+          return row.fg3a > 0 ? row.fg3m / row.fg3a : null;
+        case 'pts':
+          return row.pts;
+        case 'tsa':
+          return row.tsa;
+        case 'ptsPerTsa':
+          return row.ptsPerTsa;
+        default:
+          return row.fgm;
+      }
+    };
+
+    return groupedClassificationBreakdown.map((grp) => ({
+      ...grp,
+      rows: [...grp.rows].sort((a, b) => {
+        let cmp = 0;
+        if (classSort.key === 'label') {
+          cmp = a.label.localeCompare(b.label, 'de');
+          if (classSort.dir === 'desc') cmp = -cmp;
+        } else {
+          cmp = compareNullable(
+            getVal(a, classSort.key),
+            getVal(b, classSort.key),
+            classSort.dir
+          );
+        }
+        return cmp !== 0 ? cmp : a.label.localeCompare(b.label, 'de');
+      }),
+    }));
+  }, [groupedClassificationBreakdown, classSort]);
+
+  const sortedTurnoverRows = useMemo(() => {
+    return [...turnoverBreakdown.rows].sort((a, b) => {
+      let cmp = 0;
+      if (turnoverSort.key === 'reason') {
+        cmp = a.reason.localeCompare(b.reason, 'de');
+        if (turnoverSort.dir === 'desc') cmp = -cmp;
+      } else if (turnoverSort.key === 'sharePct') {
+        cmp = compareNullable(a.sharePct, b.sharePct, turnoverSort.dir);
+      } else {
+        cmp = compareNullable(a.count, b.count, turnoverSort.dir);
+      }
+      return cmp !== 0 ? cmp : a.reason.localeCompare(b.reason, 'de');
+    });
+  }, [turnoverBreakdown.rows, turnoverSort]);
+
   const formatSignedDiff = (val: number) => {
     const rounded = Number(val.toFixed(1));
     if (rounded > 0) return `+${rounded.toFixed(1)}`;
     return rounded.toFixed(1);
+  };
+
+  const renderSortTh = (
+    activeSort: { key: string; dir: 'asc' | 'desc' },
+    onToggle: (key: string) => void,
+    key: string,
+    label: string,
+    options?: { align?: 'left' | 'right'; title?: string; stickyLeft?: boolean }
+  ) => {
+    const isActive = activeSort.key === key;
+    const align = options?.align ?? 'right';
+    return (
+      <th
+        key={key}
+        title={options?.title ? `${options.title} (Klick zum Sortieren)` : 'Klick zum Sortieren'}
+        className={`py-2.5 ${align === 'left' ? 'px-3 text-left' : 'px-2.5 text-right font-mono'} ${
+          options?.stickyLeft ? 'sticky left-0 bg-slate-950/90 z-10' : ''
+        } whitespace-nowrap select-none`}
+      >
+        <button
+          type="button"
+          onClick={() => onToggle(key)}
+          className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            align === 'right' ? 'justify-end w-full' : ''
+          } ${isActive ? 'text-orange-400' : 'text-slate-400 hover:text-slate-100'}`}
+        >
+          <span>{label}</span>
+          {isActive && (
+            <span className="text-[9px] leading-none" aria-hidden="true">
+              {activeSort.dir === 'desc' ? '▼' : '▲'}
+            </span>
+          )}
+        </button>
+      </th>
+    );
   };
 
   const renderAvgRow = (
@@ -1036,22 +1269,28 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className="xl:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold font-display text-slate-100">
-              Trendverlauf nach Spieltag
-            </h2>
+            <div>
+              <h2 className="text-sm font-semibold font-display text-slate-100">
+                Trendverlauf nach Spieltag
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {activeMetricMeta.label}
+              </p>
+            </div>
             <div className="flex flex-wrap gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
               {METRIC_OPTIONS.map((m) => (
                 <button
                   key={m.key}
                   type="button"
+                  title={m.label}
                   onClick={() => setMetric(m.key)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     metric === m.key
                       ? 'bg-orange-500 text-white'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {m.unit}
+                  {m.shortLabel}
                 </button>
               ))}
             </div>
@@ -1367,21 +1606,19 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                  <th className="py-2.5 px-3">Merkmal</th>
-                  <th className="py-2.5 px-3 text-right font-mono">FG</th>
-                  <th className="py-2.5 px-3 text-right font-mono">FG%</th>
-                  <th className="py-2.5 px-3 text-right font-mono">2PT</th>
-                  <th className="py-2.5 px-3 text-right font-mono">3PT</th>
-                  <th className="py-2.5 px-3 text-right font-mono">PTS</th>
-                  <th className="py-2.5 px-3 text-right font-mono">TSA</th>
-                  <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                    PKT/TSA
-                  </th>
+                  {renderSortTh(classSort, toggleClassSort, 'label', 'Merkmal', { align: 'left' })}
+                  {renderSortTh(classSort, toggleClassSort, 'fgm', 'FG')}
+                  {renderSortTh(classSort, toggleClassSort, 'fgPct', 'FG%')}
+                  {renderSortTh(classSort, toggleClassSort, 'fg2Pct', '2PT')}
+                  {renderSortTh(classSort, toggleClassSort, 'fg3Pct', '3PT')}
+                  {renderSortTh(classSort, toggleClassSort, 'pts', 'PTS')}
+                  {renderSortTh(classSort, toggleClassSort, 'tsa', 'TSA')}
+                  {renderSortTh(classSort, toggleClassSort, 'ptsPerTsa', 'PKT/TSA')}
                   <th className="py-2.5 px-3 text-right">Clips</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {groupedClassificationBreakdown.map((grp) => (
+                {sortedClassificationGroups.map((grp) => (
                   <React.Fragment key={grp.group}>
                     <tr className="bg-slate-950/80 border-t border-slate-800/90">
                       <td colSpan={9} className="py-2 px-3 text-xs font-semibold text-slate-200">
@@ -1497,14 +1734,16 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                  <th className="py-2.5 px-3">Turnover-Grund</th>
-                  <th className="py-2.5 px-3 text-right font-mono">Anzahl</th>
-                  <th className="py-2.5 px-3 text-right font-mono">Anteil</th>
+                  {renderSortTh(turnoverSort, toggleTurnoverSort, 'reason', 'Turnover-Grund', {
+                    align: 'left',
+                  })}
+                  {renderSortTh(turnoverSort, toggleTurnoverSort, 'count', 'Anzahl')}
+                  {renderSortTh(turnoverSort, toggleTurnoverSort, 'sharePct', 'Anteil')}
                   <th className="py-2.5 px-3 text-right">Clips</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {turnoverBreakdown.rows.map((row) => (
+                {sortedTurnoverRows.map((row) => (
                   <tr key={row.reason} className="hover:bg-slate-800/35 text-xs">
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <span
@@ -1557,65 +1796,167 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
 
       {/* Player Season Averages Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-          <h2 className="text-sm font-semibold font-display text-slate-100">
-            Spieler-Statistiken über alle Spiele
-          </h2>
-          <span className="text-xs text-slate-400">Durchschnitte pro Spiel (GP)</span>
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold font-display text-slate-100">
+              Spieler-Statistiken über alle Spiele
+            </h2>
+            <span className="text-xs text-slate-400">
+              {playerStatMode === 'advanced'
+                ? 'Prozentuale Advanced-Raten über alle Spiele (Klick auf Header zum Sortieren)'
+                : 'Durchschnitte pro Spiel (GP) · Klick auf Header zum Sortieren'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setPlayerStatMode('standard')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                playerStatMode === 'standard'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Standard
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlayerStatMode('advanced')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                playerStatMode === 'advanced'
+                  ? 'bg-orange-500 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Advanced (%)
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                <th className="py-2.5 px-3">Spieler</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">GP</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">PPG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">RPG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">APG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">SPG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">BPG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">TPG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono" title="Gezogene Fouls pro Spiel">FDPG</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">3P%</th>
-                <th className="py-2.5 px-2.5 text-right font-mono">FT%</th>
-                <th
-                  className="py-2.5 px-2.5 text-right font-mono"
-                  title="True Shooting Attempts pro Spiel (FGA + 0,44 × FTA)"
-                >
-                  TSA/G
-                </th>
-                <th
-                  className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap"
-                  title="Punkte pro True Shooting Attempt (PTS / TSA)"
-                >
-                  PKT/TSA
-                </th>
-                <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
-                {visibleCustomStats.map((cs) => (
-                  <th key={cs.id} className="py-2.5 px-2.5 text-right font-mono">
-                    {cs.code}
-                  </th>
-                ))}
+                {renderSortTh(playerSort, togglePlayerSort, 'name', 'Spieler', {
+                  align: 'left',
+                  stickyLeft: true,
+                })}
+                {renderSortTh(playerSort, togglePlayerSort, 'gamesPlayed', 'GP', {
+                  title: 'Spiele gespielt',
+                })}
+                {playerStatMode === 'advanced' ? (
+                  <>
+                    {renderSortTh(playerSort, togglePlayerSort, 'tsaPg', 'TSA/G', {
+                      title: 'True Shooting Attempts pro Spiel (FGA + 0,44 × FTA)',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'ptsPerTsa', 'PKT/TSA', {
+                      title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'threePAr', '3PAr', {
+                      title: '3-Point Attempt Rate (3PA / FGA)',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'astPct', 'AST %', {
+                      title: 'Assist Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'orbPct', 'ORB %', {
+                      title: 'Offensive Rebound Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'drbPct', 'DRB %', {
+                      title: 'Defensive Rebound Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'rebPct', 'REB %', {
+                      title: 'Total Rebound Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'blkPct', 'BLK %', {
+                      title: 'Block Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'stlPct', 'STL %', {
+                      title: 'Steal Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'tovPct', 'TOV %', {
+                      title: 'Turnover Percentage',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'usgPct', 'Usage %', {
+                      title: 'Usage Percentage',
+                    })}
+                  </>
+                ) : (
+                  <>
+                    {renderSortTh(playerSort, togglePlayerSort, 'ptsTotal', 'PTS', {
+                      title: 'Punkte gesamt',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'ppg', 'PPG', {
+                      title: 'Punkte pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'rpg', 'RPG', {
+                      title: 'Rebounds pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'apg', 'APG', {
+                      title: 'Assists pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'spg', 'SPG', {
+                      title: 'Steals pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'bpg', 'BPG', {
+                      title: 'Blocks pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'tpg', 'TPG', {
+                      title: 'Turnovers pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'fdpg', 'FDPG', {
+                      title: 'Gezogene Fouls pro Spiel',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'fgPct', 'FG%', {
+                      title: 'Feldwurfquote',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'fg3Pct', '3P%', {
+                      title: 'Dreierquote',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'ftPct', 'FT%', {
+                      title: 'Freiwurfquote',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'tsaPg', 'TSA/G', {
+                      title: 'True Shooting Attempts pro Spiel (FGA + 0,44 × FTA)',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'ptsPerTsa', 'PKT/TSA', {
+                      title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
+                    })}
+                    {renderSortTh(playerSort, togglePlayerSort, 'pirAvg', 'EFF', {
+                      title: 'Effizienz (PIR) pro Spiel',
+                    })}
+                    {visibleCustomStats.map((cs) =>
+                      renderSortTh(playerSort, togglePlayerSort, `custom_${cs.id}`, cs.code, {
+                        title: cs.label,
+                      })
+                    )}
+                  </>
+                )}
+                {renderSortTh(playerSort, togglePlayerSort, 'minutesSecAvg', 'MIN/G', {
+                  title: 'Durchschnittliche Spielzeit pro Spiel (erfasste Spiele)',
+                })}
+                {renderSortTh(playerSort, togglePlayerSort, 'plusMinusAvg', '+/-', {
+                  title: 'Durchschnittliches Plus/Minus pro Spiel',
+                })}
                 <th className="py-2.5 px-3 text-right">Clips</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {playerAverages.length === 0 ? (
+              {sortedPlayerAverages.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={17 + visibleCustomStats.length}
+                    colSpan={
+                      playerStatMode === 'advanced' ? 16 : 19 + visibleCustomStats.length
+                    }
                     className="py-10 text-center text-xs text-slate-500"
                   >
                     Noch keine Spielerstatistiken über Spiele hinweg erfasst.
                   </td>
                 </tr>
               ) : (
-                playerAverages.map((row) => (
+                sortedPlayerAverages.map((row) => (
                   <tr key={row.playerId} className="hover:bg-slate-800/35 text-xs">
-                    <td className="py-2.5 px-3 whitespace-nowrap">
+                    <td className="py-2.5 px-3 sticky left-0 bg-slate-900 whitespace-nowrap">
                       {onOpenPlayer ? (
                         <button
                           type="button"
@@ -1644,75 +1985,164 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                     <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
                       {row.gamesPlayed}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {row.ptsTotal}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-orange-400">
-                      {row.ppg}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                      {row.rpg}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                      {row.apg}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {row.spg}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {row.bpg}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
-                      {row.tpg}
-                    </td>
-                    <td
-                      className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300"
-                      title={`${row.fdTotal} gezogene Fouls gesamt`}
-                    >
-                      {row.fdpg}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {formatPct(row.fgm, row.fga)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {formatPct(row.fg3m, row.fg3a)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {formatPct(row.ftm, row.fta)}
-                    </td>
+
+                    {playerStatMode === 'advanced' ? (
+                      <>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                          title={`TSA gesamt: ${formatTsa(row.tsaTotal)}`}
+                        >
+                          {row.tsaPg.toFixed(1)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                          style={
+                            row.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    row.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(row.ptsPerTsa)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {formatAdvancedPct(row.advanced.threePAr)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-sky-300">
+                          {formatAdvancedPct(row.advanced.astPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-300">
+                          {formatAdvancedPct(row.advanced.orbPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-blue-300">
+                          {formatAdvancedPct(row.advanced.drbPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
+                          {formatAdvancedPct(row.advanced.rebPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-violet-300">
+                          {formatAdvancedPct(row.advanced.blkPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-cyan-300">
+                          {formatAdvancedPct(row.advanced.stlPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+                          {formatAdvancedPct(row.advanced.tovPct)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-emerald-300">
+                          {formatAdvancedPct(row.advanced.usgPct)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {row.ptsTotal}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-orange-400">
+                          {row.ppg}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                          {row.rpg}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
+                          {row.apg}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {row.spg}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {row.bpg}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
+                          {row.tpg}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300"
+                          title={`${row.fdTotal} gezogene Fouls gesamt`}
+                        >
+                          {row.fdpg}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {formatPct(row.fgm, row.fga)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {formatPct(row.fg3m, row.fg3a)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
+                          {formatPct(row.ftm, row.fta)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                          title={`TSA gesamt: ${formatTsa(row.tsaTotal)}`}
+                        >
+                          {row.tsaPg.toFixed(1)}
+                        </td>
+                        <td
+                          className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
+                          style={
+                            row.ptsPerTsa !== null
+                              ? {
+                                  color: getPtsPerTsaColor(
+                                    row.ptsPerTsa,
+                                    tsaThresholds,
+                                    tsaColors
+                                  ),
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatPtsPerTsa(row.ptsPerTsa)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
+                          {row.pirAvg}
+                        </td>
+                        {visibleCustomStats.map((cs) => (
+                          <td
+                            key={cs.id}
+                            className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                          >
+                            {row.customTotals[cs.id] || 0}
+                          </td>
+                        ))}
+                      </>
+                    )}
                     <td
                       className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
-                      title={`TSA gesamt: ${formatTsa(row.tsaTotal)}`}
-                    >
-                      {row.tsaPg.toFixed(1)}
-                    </td>
-                    <td
-                      className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
-                      style={
-                        row.ptsPerTsa !== null
-                          ? {
-                              color: getPtsPerTsaColor(
-                                row.ptsPerTsa,
-                                tsaThresholds,
-                                tsaColors
-                              ),
-                            }
+                      title={
+                        row.minutesSecTotal > 0
+                          ? `Gesamt: ${formatMinutesSec(row.minutesSecTotal)} (${row.minutesGames} Spiele)`
                           : undefined
                       }
                     >
-                      {formatPtsPerTsa(row.ptsPerTsa)}
+                      {formatMinutesSec(row.minutesSecAvg)}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
-                      {row.pirAvg}
+                    <td
+                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-medium ${
+                        row.plusMinusAvg === null
+                          ? 'text-slate-500'
+                          : row.plusMinusAvg > 0
+                          ? 'text-emerald-400'
+                          : row.plusMinusAvg < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-300'
+                      }`}
+                      title={
+                        row.plusMinusAvg !== null
+                          ? `Gesamt: ${row.plusMinusTotal > 0 ? '+' : ''}${row.plusMinusTotal}`
+                          : undefined
+                      }
+                    >
+                      {row.plusMinusAvg === null
+                        ? '–'
+                        : row.plusMinusAvg > 0
+                        ? `+${row.plusMinusAvg.toFixed(1)}`
+                        : row.plusMinusAvg.toFixed(1)}
                     </td>
-                    {visibleCustomStats.map((cs) => (
-                      <td
-                        key={cs.id}
-                        className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
-                      >
-                        {row.customTotals[cs.id] || 0}
-                      </td>
-                    ))}
                     <td className="py-2.5 px-3 text-right">
                       <button
                         type="button"
@@ -1754,6 +2184,31 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
 
           {orderedGameBoxScores.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setBoxScoreStatMode('standard')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    boxScoreStatMode === 'standard'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Standard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoxScoreStatMode('advanced')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    boxScoreStatMode === 'advanced'
+                      ? 'bg-orange-500 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Advanced (%)
+                </button>
+              </div>
+
               <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
                 <button
                   type="button"
@@ -1878,10 +2333,12 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                         trackingMode={gbs.teamTrackingMode}
                         rows={gbs.teamRows}
                         totals={gbs.teamTotals}
+                        opponentTotals={gbs.oppTotals}
                         customStats={customStats}
                         tsaThresholds={tsaThresholds}
                         tsaColors={tsaColors}
                         manualMode={Boolean(gbs.game.manualBoxScore)}
+                        statMode={boxScoreStatMode}
                         onFilterByPlayer={(playerId, eventTypes) =>
                           openGameBoxScoreClips(
                             gbs.game,
@@ -1900,10 +2357,12 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                           trackingMode={gbs.oppTrackingMode}
                           rows={gbs.oppRows}
                           totals={gbs.oppTotals}
+                          opponentTotals={gbs.teamTotals}
                           customStats={customStats}
                           tsaThresholds={tsaThresholds}
                           tsaColors={tsaColors}
                           manualMode={Boolean(gbs.game.manualBoxScore)}
+                          statMode={boxScoreStatMode}
                           onFilterByPlayer={(playerId, eventTypes) =>
                             openGameBoxScoreClips(
                               gbs.game,

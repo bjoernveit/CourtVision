@@ -54,6 +54,16 @@ export type TrackingMode = 'players' | 'team_only';
 
 export type QuarterEndMarkers = Partial<Record<Quarter, number>>;
 
+export interface TimelineOfficialStatValue {
+  minutesSec: number;
+  plusMinus: number;
+}
+
+export interface TimelineOfficialStatsMap {
+  home: Record<string, TimelineOfficialStatValue>;
+  away: Record<string, TimelineOfficialStatValue>;
+}
+
 export interface Game {
   id: string;
   ownerId: string;
@@ -76,6 +86,7 @@ export interface Game {
   manualBoxScore?: boolean;
   manualHomeBoxScore?: ManualBoxScoreEntry[];
   manualAwayBoxScore?: ManualBoxScoreEntry[];
+  timelineOfficialStats?: TimelineOfficialStatsMap;
   quarterEndMarkers?: QuarterEndMarkers;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -88,6 +99,8 @@ export interface ManualBoxScoreEntry {
   jerseyNumber: string;
   position: string;
   isTeamRow: boolean;
+  minutesSec?: number;
+  plusMinus?: number;
   fg2m: number;
   fg2a: number;
   fg3m: number;
@@ -162,6 +175,8 @@ export interface BoxScoreRow {
   jerseyNumber: string;
   position: string;
   isTeamRow: boolean;
+  minutesSec: number;
+  plusMinus: number;
   pts: number;
   fgm: number;
   fga: number;

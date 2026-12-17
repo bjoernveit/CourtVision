@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Edit3, Film, Settings2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Clock, Edit3, Film, Settings2, Tag } from 'lucide-react';
 import type {
   CustomStat,
   CustomStatCategory,
@@ -14,6 +14,7 @@ import type {
   QuarterEndMarkers,
   ShotClassification,
   TeamSide,
+  TimelineOfficialStatsMap,
   UserSettings,
 } from '../types/basketball';
 import {
@@ -32,11 +33,16 @@ import {
   type YouTubePlayerHandle,
 } from './YouTubePlayer';
 import { InteractiveTimeline } from './InteractiveTimeline';
-import { QuickTagger, type FollowUpPrompt } from './QuickTagger';
+import {
+  QuickTagger,
+  type FollowUpPrompt,
+  type QuickTaggerHandle,
+} from './QuickTagger';
 import { ShotChart } from './ShotChart';
 import { EventTimelineList } from './EventTimelineList';
 import { BoxScoreTable } from './BoxScoreTable';
 import { ManualBoxScoreEditor } from './ManualBoxScoreEditor';
+import { TimelineOfficialStatsEditor } from './TimelineOfficialStatsEditor';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
 import { ScoringProgressionChart } from './ScoringProgressionChart';
 
@@ -113,6 +119,7 @@ interface GameWorkspaceProps {
     manualHomeBoxScore?: ManualBoxScoreEntry[];
     manualAwayBoxScore?: ManualBoxScoreEntry[];
   }) => Promise<void>;
+  onUpdateTimelineOfficialStats?: (stats: TimelineOfficialStatsMap) => Promise<void>;
   onUpdateQuarterEndMarkers?: (markers: QuarterEndMarkers) => Promise<void>;
 }
 
@@ -147,9 +154,12 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   onAddPlayTag,
   onAddTurnoverReason,
   onUpdateManualBoxScore,
+  onUpdateTimelineOfficialStats,
   onUpdateQuarterEndMarkers,
 }) => {
   const playerRef = useRef<YouTubePlayerHandle | null>(null);
+  const quickTaggerRef = useRef<QuickTaggerHandle | null>(null);
+  const [fullscreenContainer, setFullscreenContainer] = useState<HTMLElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [quarter, setQuarter] = useState<Quarter>('Q1');
@@ -176,6 +186,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   );
   const [togglingManualMode, setTogglingManualMode] = useState(false);
   const [manualModeError, setManualModeError] = useState('');
+  const [boxStatMode, setBoxStatMode] = useState<'standard' | 'advanced'>('standard');
+  const [editingTimelineOfficialStats, setEditingTimelineOfficialStats] = useState(false);
 
   const preRollSecRef = useRef(preRollSec);
   preRollSecRef.current = preRollSec;
@@ -218,15 +230,31 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     setPreRollSec(settings.defaultPreRollSec);
   }, [settings.defaultPreRollSec]);
 
+  const manualEditorInitForGameRef = useRef<string | null>(null);
+
   useEffect(() => {
-    setEditingManualBoxScore(
-      Boolean(
-        game.manualBoxScore &&
-          !(game.manualHomeBoxScore && game.manualHomeBoxScore.length > 0) &&
-          !(game.manualAwayBoxScore && game.manualAwayBoxScore.length > 0)
-      )
-    );
-  }, [game.id]);
+    if (loadingEvents) return;
+    if (manualEditorInitForGameRef.current === game.id) return;
+    const hasRows =
+      (game.manualHomeBoxScore && game.manualHomeBoxScore.length > 0) ||
+      (game.manualAwayBoxScore && game.manualAwayBoxScore.length > 0);
+    if (hasRows) {
+      setEditingManualBoxScore(false);
+      manualEditorInitForGameRef.current = game.id;
+    } else if (game.manualBoxScore) {
+      setEditingManualBoxScore(true);
+      manualEditorInitForGameRef.current = game.id;
+    } else {
+      setEditingManualBoxScore(false);
+      manualEditorInitForGameRef.current = game.id;
+    }
+  }, [
+    loadingEvents,
+    game.id,
+    game.manualBoxScore,
+    game.manualHomeBoxScore,
+    game.manualAwayBoxScore,
+  ]);
 
   useEffect(() => {
     if (!initialFocus || initialFocus.gameId !== game.id) return;
@@ -399,6 +427,12 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     setEditingManualBoxScore(false);
   };
 
+  const handleSaveTimelineOfficialStats = async (stats: TimelineOfficialStatsMap) => {
+    if (!onUpdateTimelineOfficialStats) return;
+    await onUpdateTimelineOfficialStats(stats);
+    setEditingTimelineOfficialStats(false);
+  };
+
   const handleTimeUpdate = useCallback((t: number, d: number) => {
     setCurrentTime(t);
     if (d > 0) {
@@ -434,6 +468,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
       note?: string;
       timestampOffsetSec?: number;
       timestampSec?: number;
+      quarter?: Quarter;
     }): Promise<GameEvent | null> => {
       const liveTime = playerRef.current?.getCurrentTime() ?? currentTimeRef.current;
       const ts =
@@ -442,6 +477,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           : Math.max(0, Math.round(liveTime + (params.timestampOffsetSec || 0)));
       const currentGame = gameRef.current;
       const effectiveQuarter =
+        params.quarter ??
         resolveQuarterForTimestamp(ts, currentGame.quarterEndMarkers) ??
         quarterRef.current;
       const teamId =
@@ -775,6 +811,152 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                     initialFocus.timestampSec !== undefined
                 )}
                 liveScore={liveVideoScore}
+                onFullscreenElementChange={setFullscreenContainer}
+                fullscreenStatBar={
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Wurf +/- */}
+                    <div className="group relative grid grid-cols-2 h-8 w-28 rounded-lg border border-slate-700/90 hover:border-slate-500/90 bg-slate-900 overflow-hidden shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => quickTaggerRef.current?.triggerShot(true)}
+                        title="Wurf: Treffer (+)"
+                        aria-label="Wurf: Treffer (+)"
+                        className="flex items-center justify-start pl-2.5 bg-emerald-500/[0.12] hover:bg-emerald-500/35 text-emerald-400 hover:text-emerald-200 transition-colors cursor-pointer"
+                      >
+                        <span className="text-xs font-bold leading-none select-none">+</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => quickTaggerRef.current?.triggerShot(false)}
+                        title="Wurf: Fehlwurf (−)"
+                        aria-label="Wurf: Fehlwurf (−)"
+                        className="flex items-center justify-end pr-2.5 bg-rose-500/[0.12] hover:bg-rose-500/35 text-rose-400 hover:text-rose-200 transition-colors cursor-pointer"
+                      >
+                        <span className="text-xs font-bold leading-none select-none">−</span>
+                      </button>
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-slate-100 select-none">
+                        Wurf
+                      </span>
+                    </div>
+
+                    {/* Freiwurf +/- */}
+                    <div className="group relative grid grid-cols-2 h-8 w-32 rounded-lg border border-slate-700/90 hover:border-slate-500/90 bg-slate-900 overflow-hidden shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => quickTaggerRef.current?.triggerAction('ft_made')}
+                        title="Freiwurf Treffer (FT +)"
+                        aria-label="Freiwurf: Treffer (FT +)"
+                        className="flex items-center justify-start pl-2.5 bg-emerald-500/[0.11] hover:bg-emerald-500/35 text-emerald-400 hover:text-emerald-200 transition-colors cursor-pointer"
+                      >
+                        <span className="text-xs font-bold leading-none select-none">+</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => quickTaggerRef.current?.triggerAction('ft_miss')}
+                        title="Freiwurf Fehlwurf (FT −)"
+                        aria-label="Freiwurf: Fehlwurf (FT −)"
+                        className="flex items-center justify-end pr-2.5 bg-rose-500/[0.11] hover:bg-rose-500/35 text-rose-400 hover:text-rose-200 transition-colors cursor-pointer"
+                      >
+                        <span className="text-xs font-bold leading-none select-none">−</span>
+                      </button>
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-slate-100 select-none">
+                        Freiwurf
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('rebound_off')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      OREB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('rebound_def')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      DREB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('assist')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Assist
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('steal')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Steal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('block')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-violet-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Block
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('turnover')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-rose-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Turnover
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('foul')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-orange-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Foul
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => quickTaggerRef.current?.triggerAction('foul_offensive')}
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-orange-500/35 text-orange-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Off. Foul
+                    </button>
+
+                    {customStats.map((cs) => (
+                      <button
+                        key={cs.id}
+                        type="button"
+                        onClick={() =>
+                          quickTaggerRef.current?.triggerAction('custom_stat', {
+                            customStatId: cs.id,
+                            customStatLabel: cs.label,
+                          })
+                        }
+                        style={{ borderColor: `${cs.color}55` }}
+                        className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border text-[11px] text-slate-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        title={cs.label}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: cs.color }}
+                        />
+                        <span className="font-mono text-slate-300">{cs.code}</span>
+                      </button>
+                    ))}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        quickTaggerRef.current?.triggerAction('video_tag', {
+                          playOutcome: 'neutral',
+                        })
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+                    >
+                      <Tag className="w-3 h-3 text-orange-400" />
+                      <span>Spielzug / Tag</span>
+                    </button>
+                  </div>
+                }
                 onTimeUpdate={handleTimeUpdate}
               />
 
@@ -818,6 +1000,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
 
         <div className="lg:col-span-5">
           <QuickTagger
+            ref={quickTaggerRef}
             game={game}
             playersById={playersById}
             customStats={customStats}
@@ -846,6 +1029,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             onSeedDefaultShotClassifications={onSeedDefaultShotClassifications}
             onAddPlayTag={onAddPlayTag}
             onAddTurnoverReason={onAddTurnoverReason}
+            fullscreenContainer={fullscreenContainer}
           />
         </div>
       </div>
@@ -1070,47 +1254,90 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             )}
           </div>
 
-          {onUpdateManualBoxScore && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
-                <button
-                  type="button"
-                  disabled={togglingManualMode}
-                  onClick={() => handleToggleManualBoxScore(false)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    !game.manualBoxScore
-                      ? 'bg-slate-800 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Aus Zeitleiste
-                </button>
-                <button
-                  type="button"
-                  disabled={togglingManualMode}
-                  onClick={() => handleToggleManualBoxScore(true)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    game.manualBoxScore
-                      ? 'bg-orange-500 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Direkter Box Score
-                </button>
-              </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Standard / Advanced (%) Toggle */}
+            <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setBoxStatMode('standard')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  boxStatMode === 'standard'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Standard
+              </button>
+              <button
+                type="button"
+                onClick={() => setBoxStatMode('advanced')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  boxStatMode === 'advanced'
+                    ? 'bg-orange-500 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Advanced (%)
+              </button>
+            </div>
 
-              {game.manualBoxScore && !editingManualBoxScore && (
+            {!game.manualBoxScore &&
+              onUpdateTimelineOfficialStats &&
+              !editingTimelineOfficialStats &&
+              (homeBox.rows.some((r) => !r.isTeamRow) ||
+                awayBox.rows.some((r) => !r.isTeamRow)) && (
                 <button
                   type="button"
-                  onClick={() => setEditingManualBoxScore(true)}
-                  className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  onClick={() => setEditingTimelineOfficialStats(true)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Box Score bearbeiten</span>
+                  <Clock className="w-3.5 h-3.5 text-orange-400" />
+                  <span>MIN &amp; +/- eintragen</span>
                 </button>
               )}
-            </div>
-          )}
+
+            {onUpdateManualBoxScore && (
+              <>
+                <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                  <button
+                    type="button"
+                    disabled={togglingManualMode}
+                    onClick={() => handleToggleManualBoxScore(false)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      !game.manualBoxScore
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Aus Zeitleiste
+                  </button>
+                  <button
+                    type="button"
+                    disabled={togglingManualMode}
+                    onClick={() => handleToggleManualBoxScore(true)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      game.manualBoxScore
+                        ? 'bg-orange-500 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Direkter Box Score
+                  </button>
+                </div>
+
+                {game.manualBoxScore && !editingManualBoxScore && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingManualBoxScore(true)}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Box Score bearbeiten</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
         {manualModeError && (
@@ -1120,8 +1347,27 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           </div>
         )}
 
-        {game.manualBoxScore && editingManualBoxScore ? (
+        {!game.manualBoxScore && editingTimelineOfficialStats && (
+          <TimelineOfficialStatsEditor
+            key={`${game.id}_official_stats`}
+            game={game}
+            homeRows={homeBox.rows}
+            awayRows={awayBox.rows}
+            onSave={handleSaveTimelineOfficialStats}
+            onCancel={() => setEditingTimelineOfficialStats(false)}
+          />
+        )}
+
+        {game.manualBoxScore &&
+        loadingEvents &&
+        !(game.manualHomeBoxScore && game.manualHomeBoxScore.length > 0) &&
+        !(game.manualAwayBoxScore && game.manualAwayBoxScore.length > 0) ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 text-center text-xs text-slate-400">
+            Lade Box Score...
+          </div>
+        ) : game.manualBoxScore && editingManualBoxScore ? (
           <ManualBoxScoreEditor
+            key={`${game.id}_${game.manualHomeBoxScore?.length || 0}_${game.manualAwayBoxScore?.length || 0}`}
             game={game}
             events={events}
             playersById={playersById}
@@ -1139,10 +1385,12 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
               trackingMode={game.homeTrackingMode}
               rows={homeBox.rows}
               totals={homeBox.totals}
+              opponentTotals={awayBox.totals}
               customStats={customStats}
               tsaThresholds={settings.ptsPerTsaThresholds}
               tsaColors={settings.ptsPerTsaColors}
               manualMode={Boolean(game.manualBoxScore)}
+              statMode={boxStatMode}
               onFilterByPlayer={
                 events.length > 0 ? handleBoxScoreFilter : undefined
               }
@@ -1153,10 +1401,12 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
               trackingMode={game.awayTrackingMode}
               rows={awayBox.rows}
               totals={awayBox.totals}
+              opponentTotals={homeBox.totals}
               customStats={customStats}
               tsaThresholds={settings.ptsPerTsaThresholds}
               tsaColors={settings.ptsPerTsaColors}
               manualMode={Boolean(game.manualBoxScore)}
+              statMode={boxStatMode}
               onFilterByPlayer={
                 events.length > 0 ? handleBoxScoreFilter : undefined
               }
