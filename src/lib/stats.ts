@@ -653,16 +653,24 @@ export function computeShotClassificationStats(
     });
 }
 
+export interface ShotClassificationBreakdownRow
+  extends ShotClassificationBreakdown {
+  color: string;
+  sortOrder: number;
+  sharePct: number;
+  isUnclassified?: boolean;
+}
+
 export interface ShotClassificationBreakdownGroup {
   group: string;
-  rows: Array<
-    ShotClassificationBreakdown & { color: string; sortOrder: number }
-  >;
+  totalFga: number;
+  rows: ShotClassificationBreakdownRow[];
 }
 
 export function groupShotClassificationBreakdown(
   rows: ShotClassificationBreakdown[],
-  classifications: ShotClassification[]
+  classifications: ShotClassification[],
+  allShotEvents?: GameEvent[]
 ): ShotClassificationBreakdownGroup[] {
   const metaByLabel = new Map<string, ShotClassification>();
   const groupOrder = new Map<string, number>();
@@ -675,33 +683,134 @@ export function groupShotClassificationBreakdown(
     }
   }
 
-  const byGroup = new Map<
-    string,
-    Array<ShotClassificationBreakdown & { color: string; sortOrder: number }>
-  >();
+  const byGroup = new Map<string, ShotClassificationBreakdownRow[]>();
 
   for (const row of rows) {
     const meta = metaByLabel.get(row.label);
     const grp = meta?.group?.trim() || 'Allgemein';
-    const enriched = {
+    const enriched: ShotClassificationBreakdownRow = {
       ...row,
       color: meta?.color || '#38bdf8',
       sortOrder: meta?.sortOrder ?? 9999,
+      sharePct: 0,
+      isUnclassified: false,
     };
     const arr = byGroup.get(grp) || [];
     arr.push(enriched);
     byGroup.set(grp, arr);
   }
 
+  const isFieldGoal = (ev: GameEvent) =>
+    ev.eventType === 'shot_made_2' ||
+    ev.eventType === 'shot_miss_2' ||
+    ev.eventType === 'shot_made_3' ||
+    ev.eventType === 'shot_miss_3';
+
+  const relevantShotEvents = allShotEvents
+    ? allShotEvents.filter(isFieldGoal)
+    : undefined;
+
+  if (relevantShotEvents && relevantShotEvents.length > 0) {
+    for (const [grp, groupRows] of byGroup.entries()) {
+      const groupLabels = new Set<string>();
+      for (const sc of classifications) {
+        if ((sc.group.trim() || 'Allgemein') === grp) {
+          groupLabels.add(sc.label.trim());
+        }
+      }
+      for (const r of groupRows) {
+        groupLabels.add(r.label.trim());
+      }
+
+      const unclassifiedShots = relevantShotEvents.filter((ev) => {
+        const evLabels = (ev.shotClassifications || []).map((l) => l.trim()).filter(Boolean);
+        return !evLabels.some((l) => groupLabels.has(l));
+      });
+
+      if (unclassifiedShots.length > 0) {
+        let fgm = 0;
+        let fg2m = 0;
+        let fg2a = 0;
+        let fg3m = 0;
+        let fg3a = 0;
+        let pts = 0;
+
+        for (const ev of unclassifiedShots) {
+          const is2m = ev.eventType === 'shot_made_2';
+          const is2a = is2m || ev.eventType === 'shot_miss_2';
+          const is3m = ev.eventType === 'shot_made_3';
+          const is3a = is3m || ev.eventType === 'shot_miss_3';
+          if (is2a) {
+            fg2a += 1;
+            if (is2m) {
+              fg2m += 1;
+              fgm += 1;
+              pts += 2;
+            }
+          } else if (is3a) {
+            fg3a += 1;
+            if (is3m) {
+              fg3m += 1;
+              fgm += 1;
+              pts += 3;
+            }
+          }
+        }
+
+        const fga = fg2a + fg3a;
+        const tsa = computeTSA(fga, 0);
+        const ptsPerTsa = computePtsPerTsa(pts, fga, 0);
+
+        groupRows.push({
+          label: 'Keine Angabe',
+          fgm,
+          fga,
+          fg2m,
+          fg2a,
+          fg3m,
+          fg3a,
+          pts,
+          tsa,
+          ptsPerTsa,
+          color: '#64748b',
+          sortOrder: 999999,
+          isUnclassified: true,
+          sharePct: 0,
+        });
+      }
+    }
+  }
+
   return Array.from(byGroup.entries())
-    .map(([group, groupRows]) => ({
-      group,
-      rows: [...groupRows].sort((a, b) => {
+    .map(([group, groupRows]) => {
+      const totalGroupAttempts =
+        relevantShotEvents && relevantShotEvents.length > 0
+          ? relevantShotEvents.length
+          : groupRows.reduce((sum, r) => sum + r.fga, 0);
+      const denominator = Math.max(
+        totalGroupAttempts,
+        groupRows.reduce((sum, r) => sum + r.fga, 0)
+      );
+
+      const enrichedRows = groupRows.map((r) => ({
+        ...r,
+        sharePct: denominator > 0 ? (r.fga / denominator) * 100 : 0,
+      }));
+
+      enrichedRows.sort((a, b) => {
+        if (a.isUnclassified && !b.isUnclassified) return 1;
+        if (!a.isUnclassified && b.isUnclassified) return -1;
         if (b.fga !== a.fga) return b.fga - a.fga;
         if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
         return a.label.localeCompare(b.label, 'de');
-      }),
-    }))
+      });
+
+      return {
+        group,
+        totalFga: denominator,
+        rows: enrichedRows,
+      };
+    })
     .sort((a, b) => {
       const aKnown = groupOrder.has(a.group);
       const bKnown = groupOrder.has(b.group);

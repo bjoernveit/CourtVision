@@ -124,6 +124,10 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
           return row.fgm;
         case 'fgPct':
           return row.fga > 0 ? row.fgm / row.fga : null;
+        case 'fg2m':
+          return row.fg2m;
+        case 'fg2Pct':
+          return row.fg2a > 0 ? row.fg2m / row.fg2a : null;
         case 'fg3m':
           return row.fg3m;
         case 'fg3Pct':
@@ -352,6 +356,22 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
               <button
                 type="button"
+                disabled={isTotal || row.fg2a === 0 || !onFilterByPlayer}
+                onClick={() =>
+                  filterTarget &&
+                  onFilterByPlayer?.(filterTarget, ['shot_made_2', 'shot_miss_2'])
+                }
+                className={!isTotal && row.fg2a > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
+              >
+                {row.fg2m}-{row.fg2a}
+              </button>
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {formatPct(row.fg2m, row.fg2a)}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              <button
+                type="button"
                 disabled={isTotal || row.fg3a === 0 || !onFilterByPlayer}
                 onClick={() =>
                   filterTarget && onFilterByPlayer?.(filterTarget, ['shot_made_3', 'shot_miss_3'])
@@ -473,7 +493,7 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
   };
 
   const emptyColSpan =
-    (statMode === 'advanced' ? 12 : 20 + visibleCustomStats.length) +
+    (statMode === 'advanced' ? 12 : 22 + visibleCustomStats.length) +
     (hasPlayerRows ? 2 : 0);
 
   return (
@@ -549,10 +569,12 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
               ) : (
                 <>
                   {renderSortHeader('pts', 'PTS', { title: 'Punkte' })}
-                  {renderSortHeader('fgm', 'FG', { title: 'Feldwürfe (Treffer-Versuche)' })}
-                  {renderSortHeader('fgPct', 'FG%', { title: 'Feldwurfquote' })}
-                  {renderSortHeader('fg3m', '3P', { title: '3-Punkte-Würfe' })}
-                  {renderSortHeader('fg3Pct', '3P%', { title: 'Dreierquote' })}
+                  {renderSortHeader('fgm', 'FG', { title: 'Feldwürfe gesamt (Treffer-Versuche)' })}
+                  {renderSortHeader('fgPct', 'FG%', { title: 'Feldwurfquote gesamt' })}
+                  {renderSortHeader('fg2m', '2P', { title: '2-Punkte-Würfe (2er: Treffer-Versuche)' })}
+                  {renderSortHeader('fg2Pct', '2P%', { title: 'Zweierquote (2er%)' })}
+                  {renderSortHeader('fg3m', '3P', { title: '3-Punkte-Würfe (3er: Treffer-Versuche)' })}
+                  {renderSortHeader('fg3Pct', '3P%', { title: 'Dreierquote (3er%)' })}
                   {renderSortHeader('ftm', 'FT', { title: 'Freiwürfe' })}
                   {renderSortHeader('ftPct', 'FT%', { title: 'Freiwurfquote' })}
                   {renderSortHeader('tsa', 'TSA', {

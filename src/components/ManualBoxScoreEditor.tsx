@@ -571,6 +571,9 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
                   Spieler
                 </th>
                 <th className="py-2 px-2 text-right font-mono">PTS</th>
+                <th className="py-2 px-1.5 text-right font-mono text-slate-400" title="Feldwürfe gesamt (2PM+3PM - 2PA+3PA)">
+                  FG
+                </th>
                 <th className="py-2 px-1.5 text-right font-mono" title="2-Punkte Treffer">
                   2PM
                 </th>
@@ -629,7 +632,7 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
               {entries.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={(hasPlayerRows ? 23 : 21) + visibleCustomStats.length}
+                    colSpan={(hasPlayerRows ? 24 : 22) + visibleCustomStats.length}
                     className="py-6 text-center text-xs text-slate-500"
                   >
                     Keine Zeilen vorhanden. Füge Spieler oder eine Team-Zeile hinzu.
@@ -664,6 +667,10 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
 
                       <td className="py-1.5 px-2 text-right font-mono tabular-nums text-xs font-semibold text-orange-400">
                         {computed.pts}
+                      </td>
+
+                      <td className="py-1.5 px-1.5 text-right font-mono tabular-nums text-xs text-slate-300">
+                        {computed.fgm}-{computed.fga}
                       </td>
 
                       <td className="py-1.5 px-1">
@@ -937,6 +944,9 @@ export const ManualBoxScoreEditor: React.FC<ManualBoxScoreEditorProps> = ({
                   </td>
                   <td className="py-2 px-2 text-right text-orange-400">
                     {total.pts}
+                  </td>
+                  <td className="py-2 px-1.5 text-right text-slate-200">
+                    {total.fgm}-{total.fga}
                   </td>
                   <td className="py-2 px-1.5 text-right">{total.fg2m}</td>
                   <td className="py-2 px-1.5 text-right">{total.fg2a}</td>

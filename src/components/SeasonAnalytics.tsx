@@ -288,9 +288,10 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
     () =>
       groupShotClassificationBreakdown(
         classificationBreakdown,
-        shotClassifications
+        shotClassifications,
+        allRelevantShotEvents
       ),
-    [classificationBreakdown, shotClassifications]
+    [classificationBreakdown, shotClassifications, allRelevantShotEvents]
   );
 
   const shotChartBaseEvents =
@@ -704,6 +705,8 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       key: string
     ): number | null => {
       switch (key) {
+        case 'sharePct':
+          return row.sharePct;
         case 'fgm':
           return row.fgm;
         case 'fgPct':
@@ -1607,6 +1610,7 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
                   {renderSortTh(classSort, toggleClassSort, 'label', 'Merkmal', { align: 'left' })}
+                  {renderSortTh(classSort, toggleClassSort, 'sharePct', 'Verteilung')}
                   {renderSortTh(classSort, toggleClassSort, 'fgm', 'FG')}
                   {renderSortTh(classSort, toggleClassSort, 'fgPct', 'FG%')}
                   {renderSortTh(classSort, toggleClassSort, 'fg2Pct', '2PT')}
@@ -1621,11 +1625,12 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 {sortedClassificationGroups.map((grp) => (
                   <React.Fragment key={grp.group}>
                     <tr className="bg-slate-950/80 border-t border-slate-800/90">
-                      <td colSpan={9} className="py-2 px-3 text-xs font-semibold text-slate-200">
+                      <td colSpan={10} className="py-2 px-3 text-xs font-semibold text-slate-200">
                         <span>{grp.group}</span>
                         <span className="text-slate-500 font-normal ml-2">
                           · {grp.rows.length}{' '}
                           {grp.rows.length === 1 ? 'Merkmal' : 'Merkmale'}
+                          {grp.totalFga > 0 && ` · ${grp.totalFga} ${grp.totalFga === 1 ? 'Wurf' : 'Würfe'}`}
                         </span>
                       </td>
                     </tr>
@@ -1634,13 +1639,35 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                       return (
                         <tr key={row.label} className="hover:bg-slate-800/35 text-xs">
                           <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
-                            <span className="inline-flex items-center gap-2 font-medium text-slate-100">
+                            <span
+                              className={`inline-flex items-center gap-2 ${
+                                row.isUnclassified
+                                  ? 'italic text-slate-400 font-normal'
+                                  : 'font-medium text-slate-100'
+                              }`}
+                            >
                               <span
                                 className="w-2 h-2 rounded-full shrink-0"
                                 style={{ backgroundColor: row.color }}
                               />
                               {row.label}
                             </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            <div className="inline-flex items-center gap-2 justify-end">
+                              <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(0, Math.round(row.sharePct)))}%`,
+                                    backgroundColor: row.color,
+                                  }}
+                                />
+                              </div>
+                              <span className="font-semibold text-slate-200 w-12 text-right">
+                                {row.sharePct.toFixed(1)}%
+                              </span>
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
                             {row.fgm}/{row.fga}
@@ -1690,11 +1717,29 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const matching = allRelevantShotEvents.filter((ev) =>
-                                  (ev.shotClassifications || []).includes(row.label)
+                                const groupLabels = new Set<string>(
+                                  shotClassifications
+                                    .filter((sc) => (sc.group.trim() || 'Allgemein') === grp.group)
+                                    .map((sc) => sc.label.trim())
                                 );
+                                grp.rows.forEach((r) => {
+                                  if (!r.isUnclassified) groupLabels.add(r.label.trim());
+                                });
+
+                                const matching = row.isUnclassified
+                                  ? allRelevantShotEvents.filter(
+                                      (ev) =>
+                                        !(ev.shotClassifications || []).some((l) =>
+                                          groupLabels.has(l.trim())
+                                        )
+                                    )
+                                  : allRelevantShotEvents.filter((ev) =>
+                                      (ev.shotClassifications || []).includes(row.label)
+                                    );
                                 openClipsForEvents(
-                                  `Wurf-Klassifizierung: ${row.label}`,
+                                  row.isUnclassified
+                                    ? `${grp.group}: Keine Angabe`
+                                    : `Wurf-Klassifizierung: ${row.label}`,
                                   (n) =>
                                     `${n} ${
                                       n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
