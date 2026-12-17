@@ -21,6 +21,8 @@ import {
   computeBoxScore,
   computeQuarterScores,
   filterEvents,
+  computeShotClassificationStats,
+  groupShotClassificationBreakdown,
   type PlayStatsRow,
 } from '../lib/stats';
 import {
@@ -184,7 +186,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   } | null>(null);
   const [followUp, setFollowUp] = useState<FollowUpPrompt | null>(null);
   const [filter, setFilter] = useState<EventFilterState>(DEFAULT_FILTER);
-  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline' | 'scoreflow'>('both');
+  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline' | 'scoreflow' | 'classifications'>('both');
   const [editingManualBoxScore, setEditingManualBoxScore] = useState<boolean>(() =>
     Boolean(
       game.manualBoxScore &&
@@ -197,6 +199,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   const [manualModeError, setManualModeError] = useState('');
   const [boxStatMode, setBoxStatMode] = useState<'standard' | 'advanced'>('standard');
   const [editingTimelineOfficialStats, setEditingTimelineOfficialStats] = useState(false);
+  const [classificationTeamSide, setClassificationTeamSide] = useState<'home' | 'away'>('home');
 
   const effectiveCanManageGame =
     canManageGame !== undefined ? canManageGame : !isPlayerView;
@@ -358,6 +361,32 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   const filteredEvents = useMemo(
     () => filterEvents(events, filter, playersById),
     [events, filter, playersById]
+  );
+
+  const classificationEvents = useMemo(() => {
+    return events.filter((ev) => {
+      if (ev.teamSide !== classificationTeamSide) return false;
+      return (
+        ev.eventType === 'shot_made_2' ||
+        ev.eventType === 'shot_miss_2' ||
+        ev.eventType === 'shot_made_3' ||
+        ev.eventType === 'shot_miss_3'
+      );
+    });
+  }, [events, classificationTeamSide]);
+
+  const classificationBreakdown = useMemo(
+    () => computeShotClassificationStats(classificationEvents),
+    [classificationEvents]
+  );
+
+  const groupedClassificationBreakdown = useMemo(
+    () =>
+      groupShotClassificationBreakdown(
+        classificationBreakdown,
+        shotClassifications
+      ),
+    [classificationBreakdown, shotClassifications]
   );
 
   const liveVideoScore: LiveVideoScore | null = useMemo(() => {
@@ -1174,6 +1203,17 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             >
               Punkteverlauf
             </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('classifications')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                rightTab === 'classifications'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Wurf-Klassifizierung
+            </button>
           </div>
           {loadingEvents && (
             <span className="text-xs text-slate-400 pr-2 whitespace-nowrap">Lade Aktionen...</span>
@@ -1328,6 +1368,116 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             hasVideo={Boolean(game.youtubeVideoId)}
             onSelectEvent={handleSelectEvent}
           />
+        )}
+
+        {rightTab === 'classifications' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold font-display text-slate-100">
+                Wurf-Analyse nach Klassifizierung
+              </h2>
+              <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                {(['home', 'away'] as const).map((side) => (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => setClassificationTeamSide(side)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      classificationTeamSide === side
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {side === 'home' ? game.homeTeamName : game.awayTeamName}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {groupedClassificationBreakdown.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">
+                Keine Würfe mit Wurf-Klassifizierungen für die aktuellen Filter gefunden.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                      <th className="py-2.5 px-3">Merkmal</th>
+                      <th className="py-2.5 px-3 text-right font-mono">FG</th>
+                      <th className="py-2.5 px-3 text-right font-mono">FG%</th>
+                      <th className="py-2.5 px-3 text-right font-mono">2PT</th>
+                      <th className="py-2.5 px-3 text-right font-mono">3PT</th>
+                      <th className="py-2.5 px-3 text-right font-mono">PTS</th>
+                      <th className="py-2.5 px-3 text-right font-mono">TSA</th>
+                      <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                        PKT/TSA
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-xs">
+                    {groupedClassificationBreakdown.map((grp) => (
+                      <React.Fragment key={grp.group}>
+                        <tr className="bg-slate-950/80 border-t border-slate-800/90">
+                          <td
+                            colSpan={8}
+                            className="py-2 px-3 text-xs font-semibold text-slate-200"
+                          >
+                            <span>{grp.group}</span>
+                            <span className="text-slate-500 font-normal ml-2">
+                              · {grp.rows.length}{' '}
+                              {grp.rows.length === 1 ? 'Merkmal' : 'Merkmale'}
+                            </span>
+                          </td>
+                        </tr>
+                        {grp.rows.map((row) => {
+                          const pct =
+                            row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
+                          return (
+                            <tr key={row.label} className="hover:bg-slate-800/35">
+                              <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
+                                <span className="inline-flex items-center gap-2 font-medium text-slate-100">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{
+                                      backgroundColor: row.color,
+                                    }}
+                                  />
+                                  {row.label}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
+                                {row.fgm}/{row.fga}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {pct}%
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {row.fg2m}/{row.fg2a}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {row.fg3m}/{row.fg3a}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-white">
+                                {row.pts}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                                {row.tsa.toFixed(1)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-400">
+                                {row.ptsPerTsa !== null
+                                  ? row.ptsPerTsa.toFixed(2)
+                                  : '–'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
