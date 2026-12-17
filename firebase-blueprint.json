@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private user profile for the authenticated coach or analyst.",
+      "description": "Private user profile for the authenticated user (settings, playback preferences, email).",
       "type": "object",
       "properties": {
         "uid": {
@@ -112,7 +112,7 @@
     },
     "Team": {
       "title": "Team",
-      "description": "Basketball team with bounded array of centrally managed player IDs.",
+      "description": "Basketball team with bounded array of centrally managed player IDs. Created and deleted by Admins.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -311,6 +311,9 @@
         "notes": {
           "type": "string",
           "maxLength": 1000
+        },
+        "completed": {
+          "type": "boolean"
         },
         "manualBoxScore": {
           "type": "boolean"
@@ -583,6 +586,120 @@
         "ownerId", "gameId", "side", "rowKey", "playerId",
         "minutesSec", "plusMinus", "createdAt", "updatedAt"
       ]
+    },
+    "PlayerAccess": {
+      "title": "PlayerAccess",
+      "description": "Role-based workspace access grant coupling a user's shared Quiz-App login email to a role (admin, coach, player), optional assigned teams, optional linked player profile, and explicit stat-tracking permission.",
+      "type": "object",
+      "properties": {
+        "coachId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "coachName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "playerName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "coach", "player"]
+        },
+        "teamIds": {
+          "type": "array"
+        },
+        "canTrackStats": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["coachId", "coachName", "playerId", "playerName", "email", "status", "createdAt", "updatedAt"]
+    },
+    "PlayerLink": {
+      "title": "PlayerLink",
+      "description": "Active verified workspace link for a logged-in user pointing to their authorized PlayerAccess grant.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "coachId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "coachName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "accessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "coach", "player"]
+        },
+        "teamIds": {
+          "type": "array"
+        },
+        "canTrackStats": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "coachId", "coachName", "playerId", "accessId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -592,19 +709,19 @@
     },
     "/players/{playerId}": {
       "schema": { "$ref": "#/entities/Player" },
-      "description": "Centralized players owned by the authenticated analyst."
+      "description": "Centralized players in the workspace."
     },
     "/teams/{teamId}": {
       "schema": { "$ref": "#/entities/Team" },
-      "description": "Teams owned by the authenticated analyst with bounded playerIds."
+      "description": "Teams created by Admins with bounded playerIds managed by Admins and assigned Coaches."
     },
     "/customStats/{statId}": {
       "schema": { "$ref": "#/entities/CustomStat" },
-      "description": "Custom stat definitions owned by the authenticated analyst."
+      "description": "Custom stat definitions managed by Admins and Coaches."
     },
     "/shotClassifications/{classificationId}": {
       "schema": { "$ref": "#/entities/ShotClassification" },
-      "description": "Configurable shot classification options owned by the authenticated analyst."
+      "description": "Configurable shot classification options managed by Admins and Coaches."
     },
     "/games/{gameId}": {
       "schema": { "$ref": "#/entities/Game" },
@@ -621,6 +738,14 @@
     "/games/{gameId}/timelineOfficialStats/{entryId}": {
       "schema": { "$ref": "#/entities/TimelineOfficialStat" },
       "description": "Official manual minutes and +/- entries for timeline-tracked games."
+    },
+    "/playerAccess/{accessId}": {
+      "schema": { "$ref": "#/entities/PlayerAccess" },
+      "description": "Role-based access grants (admin, coach, player) keyed by accessId for shared Quiz-App logins."
+    },
+    "/playerLinks/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerLink" },
+      "description": "Verified active workspace role link keyed by the user's Firebase Auth UID."
     }
   }
 }

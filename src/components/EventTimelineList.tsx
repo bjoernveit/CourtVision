@@ -27,6 +27,7 @@ interface EventTimelineListProps {
   currentTime?: number;
   hasVideo?: boolean;
   currentQuarter?: Quarter;
+  readOnly?: boolean;
   onFilterChange: (next: EventFilterState) => void;
   onResetFilter: () => void;
   onSelectEvent: (ev: GameEvent) => void;
@@ -76,6 +77,7 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
   currentTime = 0,
   hasVideo = false,
   currentQuarter,
+  readOnly = false,
   onFilterChange,
   onResetFilter,
   onSelectEvent,
@@ -188,6 +190,7 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
   );
 
   const startEditing = (ev: GameEvent) => {
+    if (readOnly) return;
     setEditingId(ev.id);
     setEditTeamSide(ev.teamSide);
     setEditPlayerId(ev.isTeamStat || !ev.playerId ? '__team__' : ev.playerId);
@@ -595,28 +598,30 @@ export const EventTimelineList: React.FC<EventTimelineListProps> = React.memo(({
                   </button>
 
                   {/* Row Actions */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => (isEditing ? setEditingId(null) : startEditing(ev))}
-                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-                      title="Spieler, Tags oder Notiz bearbeiten"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteEvent(ev.id)}
-                      className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-                      title="Ereignis löschen"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {!readOnly && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => (isEditing ? setEditingId(null) : startEditing(ev))}
+                        className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+                        title="Spieler, Tags oder Notiz bearbeiten"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteEvent(ev.id)}
+                        className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+                        title="Ereignis löschen"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Inline Editor */}
-                {isEditing && (
+                {!readOnly && isEditing && (
                   <div className="mt-2 pt-2 border-t border-slate-800 space-y-2">
                     {/* Player & Team Correction */}
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">

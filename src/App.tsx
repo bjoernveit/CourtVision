@@ -8,10 +8,20 @@ import {
   Edit3,
   Film,
   Sparkles,
+  Lock,
+  Mail,
+  RefreshCw,
+  ChevronDown,
+  Eye,
 } from 'lucide-react';
 import {
   auth,
-  signInWithGoogle,
+  formatLoginIdentifierForDisplay,
+  isAccountAccessVerified,
+  isBootstrappedAdminEmail,
+  reloadCurrentUser,
+  sendVerificationEmailToCurrentUser,
+  signInWithQuizCredentials,
   signOutUser,
   syncUserProfile,
 } from './lib/firebase';
@@ -20,9 +30,11 @@ import {
   deleteCustomStatDoc,
   deleteGameDoc,
   deleteGameEvent,
+  deletePlayerAccessGrant,
   deletePlayerDoc,
   deleteShotClassificationDoc,
   deleteTeamDoc,
+  fetchCoachPlayerAccessList,
   fetchCustomStats,
   fetchGameEvents,
   fetchGames,
@@ -32,15 +44,20 @@ import {
   fetchTeams,
   fetchTimelineOfficialStats,
   fetchUserSettings,
+  resolvePlayerWorkspaceAccess,
   saveCustomStat,
   saveGame,
   savePlayer,
+  savePlayerAccessGrant,
   saveShotClassification,
   saveTeam,
   saveTimelineOfficialStats,
   saveUserSettings,
   seedDefaultShotClassifications,
   seedSampleWorkspace,
+  togglePlayerAccessStatus,
+  togglePlayerStatTrackingPermission,
+  updateGameCompleted,
   updateGameEvent,
   updateGameManualBoxScore,
   updateGameQuarterEndMarkers,
@@ -64,7 +81,10 @@ import type {
   GameEvent,
   ManualBoxScoreEntry,
   Player,
+  PlayerAccessGrant,
+  PlayerAccessStatus,
   PlayerPosition,
+  PlayerWorkspaceLink,
   PlayOutcome,
   Quarter,
   QuarterEndMarkers,
@@ -74,6 +94,7 @@ import type {
   TimelineOfficialStatsMap,
   TrackingMode,
   UserSettings,
+  WorkspaceRole,
 } from './types/basketball';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GameModal } from './components/GameModal';
@@ -84,17 +105,29 @@ import { PlayerProfilePage } from './components/PlayerProfilePage';
 import { SettingsPage } from './components/SettingsPage';
 
 type NavView = 'games' | 'analyze' | 'roster' | 'analytics' | 'player' | 'settings';
+type AdminPreviewMode = 'admin' | 'coach' | 'player_stats' | 'player_readonly';
 
 function AppShell() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [signingInEmail, setSigningInEmail] = useState(false);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
 
   const [view, setView] = useState<NavView>('games');
   const [selectedProfilePlayerId, setSelectedProfilePlayerId] = useState<string>('');
   const [playerTeamFilter, setPlayerTeamFilter] = useState<string>('all');
   const [playerBackView, setPlayerBackView] = useState<NavView | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+
+  const [playerAccessList, setPlayerAccessList] = useState<PlayerAccessGrant[]>([]);
+  const [playerLink, setPlayerLink] = useState<PlayerWorkspaceLink | null>(null);
+  const [availableGrants, setAvailableGrants] = useState<PlayerAccessGrant[]>([]);
+  const [preferredCoachId, setPreferredCoachId] = useState<string | undefined>(undefined);
+  const [workspaceChecked, setWorkspaceChecked] = useState(false);
 
   const [players, setPlayers] = useState<Player[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -118,13 +151,96 @@ function AppShell() {
   const [editingGame, setEditingGame] = useState<Game | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
+  const [adminPreviewMode, setAdminPreviewMode] = useState<AdminPreviewMode>('admin');
+  const [previewTeamId, setPreviewTeamId] = useState<string>('');
+  const [previewPlayerId, setPreviewPlayerId] = useState<string>('');
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+
+  const isVerifiedAccount = isAccountAccessVerified(user);
+  const isBootstrappedAdmin = isBootstrappedAdminEmail(user?.email);
+  const actualUserRole: WorkspaceRole = isBootstrappedAdmin
+    ? 'admin'
+    : playerLink?.role === 'admin' || playerLink?.role === 'coach'
+    ? playerLink.role
+    : 'player';
+  const isRealAdmin = actualUserRole === 'admin';
+  const currentUserRole: WorkspaceRole = isRealAdmin
+    ? adminPreviewMode === 'coach'
+      ? 'coach'
+      : adminPreviewMode === 'player_stats' || adminPreviewMode === 'player_readonly'
+      ? 'player'
+      : 'admin'
+    : actualUserRole;
+  const hasWorkspaceAccess = isBootstrappedAdmin || Boolean(playerLink);
+  const workspaceOwnerId = isBootstrappedAdmin
+    ? playerLink?.coachId || user?.uid || ''
+    : playerLink?.coachId || '';
+  const effectivePreviewCoachTeamIds = useMemo(() => {
+    if (teams.length === 0) return [];
+    if (previewTeamId === '__all__') return teams.map((t) => t.id);
+    if (previewTeamId && teams.some((t) => t.id === previewTeamId)) {
+      return [previewTeamId];
+    }
+    return [teams[0].id];
+  }, [teams, previewTeamId]);
+  const assignedTeamIds = useMemo(() => {
+    if (isRealAdmin) {
+      if (adminPreviewMode === 'coach') return effectivePreviewCoachTeamIds;
+      return [];
+    }
+    return playerLink?.teamIds || [];
+  }, [isRealAdmin, adminPreviewMode, effectivePreviewCoachTeamIds, playerLink?.teamIds]);
+  const linkedPlayerId = useMemo(() => {
+    if (
+      isRealAdmin &&
+      (adminPreviewMode === 'player_stats' || adminPreviewMode === 'player_readonly')
+    ) {
+      return previewPlayerId || playerLink?.playerId || '';
+    }
+    return playerLink?.playerId || '';
+  }, [isRealAdmin, adminPreviewMode, previewPlayerId, playerLink?.playerId]);
+  const canManageRoster = currentUserRole === 'admin' || currentUserRole === 'coach';
+  const canTrackPlayerStats =
+    isRealAdmin && adminPreviewMode !== 'admin'
+      ? adminPreviewMode === 'coach' || adminPreviewMode === 'player_stats'
+      : currentUserRole !== 'player' || Boolean(playerLink?.canTrackStats);
+
+  const canManageGame = useCallback(
+    (g: Game): boolean => {
+      if (currentUserRole === 'admin') return true;
+      if (currentUserRole === 'coach') {
+        return (
+          (Boolean(g.homeTeamId) && assignedTeamIds.includes(g.homeTeamId)) ||
+          (Boolean(g.awayTeamId) && assignedTeamIds.includes(g.awayTeamId))
+        );
+      }
+      return false;
+    },
+    [currentUserRole, assignedTeamIds]
+  );
+
+  const canTrackGame = useCallback(
+    (g: Game): boolean => {
+      if (currentUserRole === 'admin') return true;
+      if (currentUserRole === 'coach') return canManageGame(g);
+      if (!canTrackPlayerStats) return false;
+      if (assignedTeamIds.length === 0) return true;
+      return (
+        (Boolean(g.homeTeamId) && assignedTeamIds.includes(g.homeTeamId)) ||
+        (Boolean(g.awayTeamId) && assignedTeamIds.includes(g.awayTeamId))
+      );
+    },
+    [currentUserRole, canManageGame, canTrackPlayerStats, assignedTeamIds]
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
-        void syncUserProfile(nextUser);
+        if (isAccountAccessVerified(nextUser)) {
+          void syncUserProfile(nextUser);
+        }
       } else {
         setPlayers([]);
         setTeams([]);
@@ -134,48 +250,137 @@ function AppShell() {
         setGames([]);
         setEventsByGame({});
         setSelectedGameId(null);
+        setPlayerAccessList([]);
+        setPlayerLink(null);
+        setAvailableGrants([]);
+        setPreferredCoachId(undefined);
+        setWorkspaceChecked(false);
+        setAdminPreviewMode('admin');
+        setPreviewTeamId('');
+        setPreviewPlayerId('');
+        setRoleMenuOpen(false);
       }
     });
     return unsub;
   }, []);
 
-  const loadWorkspace = useCallback(async (uid: string) => {
-    setLoadingWorkspace(true);
-    try {
-      const [p, t, cs, sc, usrSettings, g] = await Promise.all([
-        fetchPlayers(uid),
-        fetchTeams(uid),
-        fetchCustomStats(uid),
-        fetchShotClassifications(uid),
-        fetchUserSettings(uid),
-        fetchGames(uid),
-      ]);
-      setPlayers(p);
-      setTeams(t);
-      setCustomStats(cs);
-      setShotClassifications(sc);
-      setSettings(usrSettings);
-      setGames(g);
-    } finally {
-      setLoadingWorkspace(false);
-    }
-  }, []);
+  const loadWorkspace = useCallback(
+    async (ownerUid: string, viewerUid: string, loadAccessList: boolean) => {
+      setLoadingWorkspace(true);
+      try {
+        const [p, t, cs, sc, usrSettings, g, accessList] = await Promise.all([
+          fetchPlayers(ownerUid),
+          fetchTeams(ownerUid),
+          fetchCustomStats(ownerUid),
+          fetchShotClassifications(ownerUid),
+          fetchUserSettings(viewerUid),
+          fetchGames(ownerUid),
+          loadAccessList ? fetchCoachPlayerAccessList(ownerUid) : Promise.resolve([]),
+        ]);
+        setPlayers(p);
+        setTeams(t);
+        setCustomStats(cs);
+        setShotClassifications(sc);
+        setSettings(usrSettings);
+        setGames(g);
+        setPlayerAccessList(accessList);
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    },
+    []
+  );
+
+  const bootstrapSessionWorkspace = useCallback(
+    async (currentUser: User, chosenCoachId?: string) => {
+      if (!currentUser.uid || !isAccountAccessVerified(currentUser)) return;
+      setLoadingWorkspace(true);
+      setWorkspaceChecked(false);
+      try {
+        const isBootstrap = isBootstrappedAdminEmail(currentUser.email);
+        const { activeLink, availableGrants: grants } =
+          await resolvePlayerWorkspaceAccess(
+            currentUser.uid,
+            currentUser.email,
+            currentUser.emailVerified,
+            chosenCoachId
+          );
+        setPlayerLink(activeLink);
+        setAvailableGrants(grants);
+
+        const resolvedRole: WorkspaceRole = isBootstrap
+          ? 'admin'
+          : activeLink?.role === 'admin' || activeLink?.role === 'coach'
+          ? activeLink.role
+          : 'player';
+
+        if (!isBootstrap && !activeLink) {
+          setPlayers([]);
+          setTeams([]);
+          setCustomStats([]);
+          setShotClassifications([]);
+          setGames([]);
+          setPlayerAccessList([]);
+          return;
+        }
+
+        const targetOwnerId = isBootstrap
+          ? activeLink?.coachId || currentUser.uid
+          : activeLink!.coachId;
+
+        if (activeLink?.playerId) {
+          setSelectedProfilePlayerId(activeLink.playerId);
+        }
+
+        setEventsByGame({});
+        setSelectedGameId(null);
+        await loadWorkspace(
+          targetOwnerId,
+          currentUser.uid,
+          resolvedRole === 'admin' || resolvedRole === 'coach'
+        );
+      } finally {
+        setWorkspaceChecked(true);
+        setLoadingWorkspace(false);
+      }
+    },
+    [loadWorkspace]
+  );
 
   useEffect(() => {
-    if (authReady && user?.uid) {
-      void loadWorkspace(user.uid);
+    if (authReady && user?.uid && isVerifiedAccount) {
+      void bootstrapSessionWorkspace(user, preferredCoachId);
     }
-  }, [authReady, user?.uid, loadWorkspace]);
+  }, [authReady, user?.uid, isVerifiedAccount, preferredCoachId, bootstrapSessionWorkspace, user]);
+
+  useEffect(() => {
+    if (
+      hasWorkspaceAccess &&
+      !canManageRoster &&
+      (view === 'roster' || view === 'settings')
+    ) {
+      setView('games');
+    }
+  }, [hasWorkspaceAccess, canManageRoster, view]);
+
+  useEffect(() => {
+    if (!roleMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRoleMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [roleMenuOpen]);
 
   const loadEventsForGame = useCallback(
     async (gameId: string) => {
-      if (!user?.uid) return;
+      if (!workspaceOwnerId) return;
       setLoadingEvents(true);
       try {
         const [list, manualRes, timelineOfficial] = await Promise.all([
-          fetchGameEvents(user.uid, gameId),
-          fetchManualBoxEntries(user.uid, gameId),
-          fetchTimelineOfficialStats(user.uid, gameId),
+          fetchGameEvents(workspaceOwnerId, gameId),
+          fetchManualBoxEntries(workspaceOwnerId, gameId),
+          fetchTimelineOfficialStats(workspaceOwnerId, gameId),
         ]);
         setEventsByGame((prev) => ({ ...prev, [gameId]: list }));
         if (manualRes.hasEntries || timelineOfficial) {
@@ -203,21 +408,21 @@ function AppShell() {
         setLoadingEvents(false);
       }
     },
-    [user?.uid]
+    [workspaceOwnerId]
   );
 
   // Load events when opening a game
   useEffect(() => {
-    if (user?.uid && selectedGameId && !eventsByGame[selectedGameId]) {
+    if (workspaceOwnerId && selectedGameId && !eventsByGame[selectedGameId]) {
       void loadEventsForGame(selectedGameId);
     }
-  }, [user?.uid, selectedGameId, eventsByGame, loadEventsForGame]);
+  }, [workspaceOwnerId, selectedGameId, eventsByGame, loadEventsForGame]);
 
   // Load events for all games when opening Games Overview, Season Analytics, or Player Profile
   useEffect(() => {
     if (
       (view !== 'games' && view !== 'analytics' && view !== 'player') ||
-      !user?.uid ||
+      !workspaceOwnerId ||
       games.length === 0
     ) {
       return;
@@ -230,9 +435,9 @@ function AppShell() {
     void Promise.all(
       missing.map(async (g) => {
         const [events, manualRes, timelineOfficial] = await Promise.all([
-          fetchGameEvents(user.uid, g.id),
-          fetchManualBoxEntries(user.uid, g.id),
-          fetchTimelineOfficialStats(user.uid, g.id),
+          fetchGameEvents(workspaceOwnerId, g.id),
+          fetchManualBoxEntries(workspaceOwnerId, g.id),
+          fetchTimelineOfficialStats(workspaceOwnerId, g.id),
         ]);
         return {
           gameId: g.id,
@@ -285,7 +490,7 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [view, user?.uid, games, eventsByGame]);
+  }, [view, workspaceOwnerId, games, eventsByGame]);
 
   const playersById = useMemo(() => {
     const map = new Map<string, Player>();
@@ -316,14 +521,62 @@ function AppShell() {
     [games, selectedGameId]
   );
 
-  const handleSignIn = async () => {
+  const handleQuizLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setAuthError(null);
+    if (!loginEmail.trim() || !loginPassword) {
+      setAuthError('Bitte Quiz-App Benutzernamen (oder E-Mail) und Passwort eingeben.');
+      return;
+    }
+    setSigningInEmail(true);
     try {
-      await signInWithGoogle();
+      await signInWithQuizCredentials(loginEmail, loginPassword);
+      setLoginPassword('');
     } catch (err) {
       setAuthError(
         err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.'
       );
+    } finally {
+      setSigningInEmail(false);
+    }
+  };
+
+  const handleSendVerificationEmail = async () => {
+    setVerificationMessage(null);
+    setVerificationBusy(true);
+    try {
+      await sendVerificationEmailToCurrentUser();
+      setVerificationMessage(
+        'Bestätigungs-E-Mail wurde gesendet. Bitte prüfe dein Postfach und klicke dann auf „Status prüfen“.'
+      );
+    } catch (err) {
+      setVerificationMessage(
+        err instanceof Error ? err.message : 'Versand fehlgeschlagen.'
+      );
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleReloadVerification = async () => {
+    setVerificationMessage(null);
+    setVerificationBusy(true);
+    try {
+      const refreshed = await reloadCurrentUser();
+      if (isAccountAccessVerified(refreshed) && refreshed) {
+        await syncUserProfile(refreshed);
+        await bootstrapSessionWorkspace(refreshed, preferredCoachId);
+      } else {
+        setVerificationMessage(
+          'Deine E-Mail-Adresse ist noch nicht bestätigt. Bitte klicke auf den Link in deiner E-Mail.'
+        );
+      }
+    } catch (err) {
+      setVerificationMessage(
+        err instanceof Error ? err.message : 'Prüfung fehlgeschlagen.'
+      );
+    } finally {
+      setVerificationBusy(false);
     }
   };
 
@@ -373,10 +626,11 @@ function AppShell() {
     awayTrackingMode: TrackingMode;
     awayPlayerIds: string[];
     notes: string;
+    completed?: boolean;
     manualBoxScore?: boolean;
   }) => {
-    if (!user?.uid) return;
-    const saved = await saveGame(user.uid, data);
+    if (!workspaceOwnerId) return;
+    const saved = await saveGame(workspaceOwnerId, data);
     setGames((prev) => {
       const exists = prev.some((g) => g.id === saved.id);
       const next = exists
@@ -386,6 +640,16 @@ function AppShell() {
     });
     setSelectedGameId(saved.id);
     setView('analyze');
+  };
+
+  const handleToggleGameCompleted = async (
+    gameId: string,
+    completed: boolean
+  ) => {
+    const savedVal = await updateGameCompleted(gameId, completed);
+    setGames((prev) =>
+      prev.map((g) => (g.id === gameId ? { ...g, completed: savedVal } : g))
+    );
   };
 
   const handleUpdateManualBoxScore = async (
@@ -398,7 +662,7 @@ function AppShell() {
   ) => {
     const currentGame = games.find((g) => g.id === gameId);
     const saved = await updateGameManualBoxScore(gameId, updates, {
-      uid: user?.uid,
+      uid: workspaceOwnerId,
       currentManualBoxScore: currentGame?.manualBoxScore,
     });
     setGames((prev) =>
@@ -437,8 +701,8 @@ function AppShell() {
     gameId: string,
     stats: TimelineOfficialStatsMap
   ) => {
-    if (!user?.uid) return;
-    const saved = await saveTimelineOfficialStats(user.uid, gameId, stats);
+    if (!workspaceOwnerId) return;
+    const saved = await saveTimelineOfficialStats(workspaceOwnerId, gameId, stats);
     setGames((prev) =>
       prev.map((g) =>
         g.id === gameId ? { ...g, timelineOfficialStats: saved } : g
@@ -464,8 +728,8 @@ function AppShell() {
     notes: string;
     isActive: boolean;
   }) => {
-    if (!user?.uid) return;
-    const saved = await savePlayer(user.uid, input);
+    if (!workspaceOwnerId) return;
+    const saved = await savePlayer(workspaceOwnerId, input);
     setPlayers((prev) => {
       const exists = prev.some((p) => p.id === saved.id);
       const next = exists
@@ -488,8 +752,8 @@ function AppShell() {
     season: string;
     playerIds: string[];
   }) => {
-    if (!user?.uid) return;
-    const saved = await saveTeam(user.uid, input);
+    if (!workspaceOwnerId) return;
+    const saved = await saveTeam(workspaceOwnerId, input);
     setTeams((prev) => {
       const exists = prev.some((t) => t.id === saved.id);
       const next = exists
@@ -512,8 +776,8 @@ function AppShell() {
     color: string;
     includeInBoxScore: boolean;
   }): Promise<CustomStat | null> => {
-    if (!user?.uid) return null;
-    const saved = await saveCustomStat(user.uid, input);
+    if (!workspaceOwnerId) return null;
+    const saved = await saveCustomStat(workspaceOwnerId, input);
     setCustomStats((prev) => {
       const exists = prev.some((c) => c.id === saved.id);
       const next = exists
@@ -536,8 +800,8 @@ function AppShell() {
     color: string;
     sortOrder?: number;
   }): Promise<ShotClassification | null> => {
-    if (!user?.uid) return null;
-    const saved = await saveShotClassification(user.uid, input);
+    if (!workspaceOwnerId) return null;
+    const saved = await saveShotClassification(workspaceOwnerId, input);
     setShotClassifications((prev) => {
       const exists = prev.some((c) => c.id === saved.id);
       const next = exists
@@ -556,9 +820,9 @@ function AppShell() {
   };
 
   const handleSeedDefaultShotClassifications = async () => {
-    if (!user?.uid) return;
+    if (!workspaceOwnerId) return;
     const existingLabels = shotClassifications.map((s) => s.label);
-    const created = await seedDefaultShotClassifications(user.uid, existingLabels);
+    const created = await seedDefaultShotClassifications(workspaceOwnerId, existingLabels);
     if (created.length > 0) {
       setShotClassifications((prev) =>
         [...prev, ...created].sort(
@@ -566,6 +830,56 @@ function AppShell() {
         )
       );
     }
+  };
+
+  const handleSavePlayerAccess = async (input: {
+    id?: string;
+    email: string;
+    playerId: string;
+    playerName: string;
+    role: WorkspaceRole;
+    teamIds: string[];
+    canTrackStats: boolean;
+    status?: PlayerAccessStatus;
+  }) => {
+    if (!workspaceOwnerId || !user) return;
+    const saved = await savePlayerAccessGrant(
+      workspaceOwnerId,
+      user.displayName || user.email || 'Admin',
+      input
+    );
+    setPlayerAccessList((prev) => {
+      const exists = prev.some((a) => a.id === saved.id);
+      const next = exists
+        ? prev.map((a) => (a.id === saved.id ? saved : a))
+        : [...prev, saved];
+      return next.sort((a, b) => a.email.localeCompare(b.email, 'de'));
+    });
+  };
+
+  const handleTogglePlayerAccessStatus = async (
+    accessId: string,
+    status: PlayerAccessStatus
+  ) => {
+    await togglePlayerAccessStatus(accessId, status);
+    setPlayerAccessList((prev) =>
+      prev.map((a) => (a.id === accessId ? { ...a, status } : a))
+    );
+  };
+
+  const handleTogglePlayerStatPermission = async (
+    accessId: string,
+    canTrackStats: boolean
+  ) => {
+    await togglePlayerStatTrackingPermission(accessId, canTrackStats);
+    setPlayerAccessList((prev) =>
+      prev.map((a) => (a.id === accessId ? { ...a, canTrackStats } : a))
+    );
+  };
+
+  const handleDeletePlayerAccess = async (accessId: string) => {
+    await deletePlayerAccessGrant(accessId);
+    setPlayerAccessList((prev) => prev.filter((a) => a.id !== accessId));
   };
 
   const handleSaveSettings = async (next: Partial<UserSettings>) => {
@@ -631,8 +945,8 @@ function AppShell() {
       note?: string;
     }
   ): Promise<GameEvent> => {
-    if (!user?.uid) throw new Error('Nicht angemeldet.');
-    const created = await createGameEvent(user.uid, gameId, input);
+    if (!workspaceOwnerId) throw new Error('Nicht angemeldet.');
+    const created = await createGameEvent(workspaceOwnerId, gameId, input);
     setEventsByGame((prev) => {
       const list = [...(prev[gameId] || []), created].sort(
         (a, b) => a.timestampSec - b.timestampSec
@@ -677,11 +991,11 @@ function AppShell() {
   };
 
   const handleSeedSample = async () => {
-    if (!user?.uid || seeding) return;
+    if (!workspaceOwnerId || !user?.uid || seeding) return;
     setSeeding(true);
     try {
-      const gameId = await seedSampleWorkspace(user.uid);
-      await loadWorkspace(user.uid);
+      const gameId = await seedSampleWorkspace(workspaceOwnerId);
+      await loadWorkspace(workspaceOwnerId, user.uid, canManageRoster);
       await loadEventsForGame(gameId);
       setSelectedGameId(gameId);
       setView('analyze');
@@ -715,21 +1029,45 @@ function AppShell() {
               </p>
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-4">
               {authError && (
                 <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
                   {authError}
                 </div>
               )}
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="px-5 py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors w-full sm:w-auto"
-              >
-                <span>Mit Google anmelden</span>
-              </button>
+              <form onSubmit={handleQuizLogin} className="space-y-3">
+                <input
+                  type="text"
+                  autoComplete="username"
+                  required
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="Quiz-App Benutzername oder E-Mail"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-orange-500"
+                />
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Quiz-App Passwort"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-orange-500"
+                />
+                <button
+                  type="submit"
+                  disabled={signingInEmail}
+                  className="w-full px-5 py-3 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>
+                    {signingInEmail ? 'Melde an...' : 'Mit Quiz-App Login anmelden'}
+                  </span>
+                </button>
+              </form>
+
               <p className="text-xs text-slate-500">
-                Deine Spiele, Teams, Spieler und Statistiken werden sicher in Firestore gespeichert.
+                Für Spieler, Coaches und Admins gilt derselbe Login wie in der Quiz-App (Benutzername oder E-Mail).
               </p>
             </div>
           </div>
@@ -761,17 +1099,292 @@ function AppShell() {
     );
   }
 
+  if (!isVerifiedAccount) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+          <Mail className="w-8 h-8 text-orange-400" />
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold font-display text-slate-100">
+              E-Mail-Adresse bestätigen
+            </h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Du bist als <span className="font-mono text-slate-200">{user.email}</span> angemeldet. Bitte bestätige zuerst deine E-Mail-Adresse, damit dein Team-Zugang sicher verifiziert werden kann.
+            </p>
+          </div>
+          {verificationMessage && (
+            <div className="text-xs text-slate-200 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
+              {verificationMessage}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={verificationBusy}
+              onClick={handleSendVerificationEmail}
+              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+            >
+              Bestätigungs-E-Mail senden
+            </button>
+            <button
+              type="button"
+              disabled={verificationBusy}
+              onClick={handleReloadVerification}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Status prüfen</span>
+            </button>
+            <button
+              type="button"
+              onClick={signOutUser}
+              className="px-3 py-2 rounded-lg text-slate-400 hover:text-slate-200 text-xs"
+            >
+              Abmelden
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (workspaceChecked && !hasWorkspaceAccess) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+          <Lock className="w-8 h-8 text-orange-400" />
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold font-display text-slate-100">
+              Noch kein Team-Zugang hinterlegt
+            </h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Du bist angemeldet als{' '}
+              <span className="font-mono text-slate-200">
+                {formatLoginIdentifierForDisplay(user.email)}
+              </span>
+              . Bitte lass diesen Zugang zuerst von deinem Coach oder Admin unter „Teams &amp; Kader → Benutzer &amp; Rollen“ freischalten.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingWorkspace}
+              onClick={() => void bootstrapSessionWorkspace(user, preferredCoachId)}
+              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Erneut prüfen</span>
+            </button>
+            <button
+              type="button"
+              onClick={signOutUser}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium"
+            >
+              Abmelden
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Strict 3-Zone Top Bar */}
       <header className="sticky top-0 z-40 bg-slate-950 border-b border-slate-800 px-6 py-3.5 flex items-center justify-between gap-8">
-        <button
-          type="button"
-          onClick={() => setView('games')}
-          className="text-lg font-bold font-display tracking-tight text-white whitespace-nowrap shrink-0"
-        >
-          CourtLens
-        </button>
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setView('games')}
+            className="text-lg font-bold font-display tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            CourtLens
+          </button>
+          {isRealAdmin ? (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setRoleMenuOpen((prev) => !prev)}
+                title="Rollenansicht für Vorschau wechseln"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap transition-colors ${
+                  adminPreviewMode === 'admin'
+                    ? 'bg-purple-500/15 text-purple-300 border-purple-500/30 hover:bg-purple-500/25'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25'
+                }`}
+              >
+                {adminPreviewMode !== 'admin' && <Eye className="w-3 h-3 shrink-0" />}
+                <span>
+                  {adminPreviewMode === 'admin'
+                    ? 'Admin'
+                    : adminPreviewMode === 'coach'
+                    ? 'Ansicht: Coach'
+                    : adminPreviewMode === 'player_stats'
+                    ? 'Ansicht: Spieler (Stat-Recht)'
+                    : 'Ansicht: Spieler (Nur Lesen)'}
+                </span>
+                <ChevronDown className="w-3 h-3 opacity-80" />
+              </button>
+
+              {roleMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setRoleMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div className="absolute left-0 top-full mt-2 z-50 w-72 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 space-y-2">
+                    <div className="px-2 py-1 border-b border-slate-800">
+                      <div className="text-[11px] font-semibold text-slate-200">
+                        App-Ansicht nach Rolle testen
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Wähle aus, in welcher Rolle die Oberfläche angezeigt wird.
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      {(
+                        [
+                          {
+                            key: 'admin',
+                            title: 'Admin',
+                            desc: 'Voller globaler Zugriff auf alle Teams & Rollen',
+                          },
+                          {
+                            key: 'coach',
+                            title: 'Coach',
+                            desc: 'Team-Admin für zugewiesene Teams & Spieler',
+                          },
+                          {
+                            key: 'player_stats',
+                            title: 'Spieler · Stat-Recht',
+                            desc: 'Darf Tags & Stats erfassen, kein Spiel-/Team-Setup',
+                          },
+                          {
+                            key: 'player_readonly',
+                            title: 'Spieler · Nur Lesen',
+                            desc: 'Nur Ansicht von Spielen, Videos & Statistiken',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = adminPreviewMode === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => {
+                              setAdminPreviewMode(opt.key);
+                              if (
+                                (opt.key === 'player_stats' || opt.key === 'player_readonly') &&
+                                previewPlayerId
+                              ) {
+                                setSelectedProfilePlayerId(previewPlayerId);
+                              }
+                              setRoleMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors border ${
+                              active
+                                ? 'bg-orange-500/15 border-orange-500/40 text-orange-200'
+                                : 'bg-transparent border-transparent hover:bg-slate-800 text-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs font-medium">
+                              <span>{opt.title}</span>
+                              {active && (
+                                <span className="text-[10px] font-mono text-orange-400">
+                                  Aktiv
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {adminPreviewMode === 'coach' && teams.length > 0 && (
+                      <div className="pt-1.5 border-t border-slate-800 px-1 space-y-1">
+                        <label className="block text-[10px] text-slate-400">
+                          Simuliertes Coach-Team
+                        </label>
+                        <select
+                          value={previewTeamId || teams[0].id}
+                          onChange={(e) => setPreviewTeamId(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-orange-500"
+                        >
+                          {teams.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                          {teams.length > 1 && (
+                            <option value="__all__">Alle Teams (Coach-Test)</option>
+                          )}
+                        </select>
+                      </div>
+                    )}
+
+                    {(adminPreviewMode === 'player_stats' ||
+                      adminPreviewMode === 'player_readonly') &&
+                      players.length > 0 && (
+                        <div className="pt-1.5 border-t border-slate-800 px-1 space-y-1">
+                          <label className="block text-[10px] text-slate-400">
+                            Verknüpftes Spielerprofil testen
+                          </label>
+                          <select
+                            value={previewPlayerId}
+                            onChange={(e) => {
+                              const nextPid = e.target.value;
+                              setPreviewPlayerId(nextPid);
+                              if (nextPid) setSelectedProfilePlayerId(nextPid);
+                            }}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-orange-500"
+                          >
+                            <option value="">Kein verknüpftes Profil</option>
+                            {players.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                #{p.jerseyNumber || '–'} {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <span
+              className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium border whitespace-nowrap ${
+                currentUserRole === 'coach'
+                  ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                  : canTrackPlayerStats
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
+              }`}
+            >
+              {currentUserRole === 'coach'
+                ? 'Coach'
+                : canTrackPlayerStats
+                ? 'Spieler · Stat-Recht'
+                : 'Spieler'}
+            </span>
+          )}
+          {availableGrants.length > 1 && (
+            <select
+              aria-label="Bereich wechseln"
+              value={workspaceOwnerId}
+              onChange={(e) => setPreferredCoachId(e.target.value)}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-orange-500"
+            >
+              {availableGrants.map((g) => (
+                <option key={g.id} value={g.coachId}>
+                  {g.coachName}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
           <button
@@ -797,17 +1410,19 @@ function AppShell() {
           >
             Video-Analyse
           </button>
-          <button
-            type="button"
-            onClick={() => setView('roster')}
-            className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
-              view === 'roster'
-                ? 'text-orange-400 border-b-2 border-orange-500'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Teams &amp; Kader
-          </button>
+          {canManageRoster && (
+            <button
+              type="button"
+              onClick={() => setView('roster')}
+              className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
+                view === 'roster'
+                  ? 'text-orange-400 border-b-2 border-orange-500'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Teams &amp; Kader
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setView('analytics')}
@@ -823,6 +1438,9 @@ function AppShell() {
             type="button"
             onClick={() => {
               setPlayerBackView(null);
+              if (linkedPlayerId && !selectedProfilePlayerId) {
+                setSelectedProfilePlayerId(linkedPlayerId);
+              }
               setView('player');
             }}
             className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
@@ -831,37 +1449,41 @@ function AppShell() {
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            Spieler
+            {linkedPlayerId ? 'Mein Profil' : 'Spieler'}
           </button>
-          <button
-            type="button"
-            onClick={() => setView('settings')}
-            className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
-              view === 'settings'
-                ? 'text-orange-400 border-b-2 border-orange-500'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Einstellungen
-          </button>
+          {canManageRoster && (
+            <button
+              type="button"
+              onClick={() => setView('settings')}
+              className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 ${
+                view === 'settings'
+                  ? 'text-orange-400 border-b-2 border-orange-500'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Einstellungen
+            </button>
+          )}
         </nav>
 
         <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setEditingGame(null);
-              setGameModalOpen(true);
-            }}
-            className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Neues Spiel</span>
-          </button>
+          {canManageRoster && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingGame(null);
+                setGameModalOpen(true);
+              }}
+              className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Neues Spiel</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={signOutUser}
-            title={`Abmelden (${user.email})`}
+            title={`Abmelden (${formatLoginIdentifierForDisplay(user.email)})`}
             className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
           >
             <LogOut className="w-4 h-4" />
@@ -873,31 +1495,38 @@ function AppShell() {
       <div className="md:hidden border-b border-slate-800 bg-slate-900 px-3 py-2 flex items-center gap-2 overflow-x-auto">
         {(
           [
-            { key: 'games', label: 'Spiele' },
-            { key: 'analyze', label: 'Video-Analyse', disabled: !activeGame },
-            { key: 'roster', label: 'Teams & Kader' },
-            { key: 'analytics', label: 'Statistiken' },
-            { key: 'player', label: 'Spieler' },
-            { key: 'settings', label: 'Einstellungen' },
+            { key: 'games', label: 'Spiele', visible: true },
+            { key: 'analyze', label: 'Video-Analyse', disabled: !activeGame, visible: true },
+            { key: 'roster', label: 'Teams & Kader', visible: canManageRoster },
+            { key: 'analytics', label: 'Statistiken', visible: true },
+            { key: 'player', label: linkedPlayerId ? 'Mein Profil' : 'Spieler', visible: true },
+            { key: 'settings', label: 'Einstellungen', visible: canManageRoster },
           ] as const
-        ).map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            disabled={'disabled' in item && item.disabled}
-            onClick={() => {
-              if (item.key === 'player') setPlayerBackView(null);
-              setView(item.key);
-            }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              view === item.key
-                ? 'bg-orange-500 text-white'
-                : 'text-slate-300 bg-slate-950 border border-slate-800'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+        )
+          .filter((item) => item.visible)
+          .map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              disabled={'disabled' in item && item.disabled}
+              onClick={() => {
+                if (item.key === 'player') {
+                  setPlayerBackView(null);
+                  if (linkedPlayerId && !selectedProfilePlayerId) {
+                    setSelectedProfilePlayerId(linkedPlayerId);
+                  }
+                }
+                setView(item.key);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                view === item.key
+                  ? 'bg-orange-500 text-white'
+                  : 'text-slate-300 bg-slate-950 border border-slate-800'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
       </div>
 
       {/* Main Content Viewport */}
@@ -910,10 +1539,12 @@ function AppShell() {
                   Aufgezeichnete Spiele
                 </h1>
                 <p className="text-sm text-slate-400 mt-0.5">
-                  Wähle ein Spiel zur Videoanalyse aus oder lege ein neues Spiel mit YouTube-Link an.
+                  {canManageRoster
+                    ? 'Wähle ein Spiel zur Videoanalyse aus oder lege ein neues Spiel mit YouTube-Link an.'
+                    : 'Wähle ein Spiel aus, um Videoanalyse, Shot Charts und Statistiken einzusehen.'}
                 </p>
               </div>
-              {games.length === 0 && !loadingWorkspace && (
+              {currentUserRole === 'admin' && games.length === 0 && !loadingWorkspace && (
                 <button
                   type="button"
                   disabled={seeding}
@@ -943,31 +1574,37 @@ function AppShell() {
                     Noch keine Spiele vorhanden
                   </h2>
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    Füge ein YouTube-Spielvideo hinzu, erfasse Würfe auf dem Shot Chart und springe aus jeder Statistik direkt zur Video-Szene.
+                    {canManageRoster
+                      ? 'Füge ein YouTube-Spielvideo hinzu, erfasse Würfe auf dem Shot Chart und springe aus jeder Statistik direkt zur Video-Szene.'
+                      : 'Sobald dein Coach oder Admin Spiele hinterlegt hat, erscheinen sie hier für dich zur Video- und Statistikanalyse.'}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingGame(null);
-                      setGameModalOpen(true);
-                    }}
-                    className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Erstes Spiel anlegen</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={seeding}
-                    onClick={handleSeedSample}
-                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-orange-400" />
-                    <span>{seeding ? 'Lade...' : 'Beispielspiel laden'}</span>
-                  </button>
-                </div>
+                {canManageRoster && (
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingGame(null);
+                        setGameModalOpen(true);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Erstes Spiel anlegen</span>
+                    </button>
+                    {currentUserRole === 'admin' && (
+                      <button
+                        type="button"
+                        disabled={seeding}
+                        onClick={handleSeedSample}
+                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-orange-400" />
+                        <span>{seeding ? 'Lade...' : 'Beispielspiel laden'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-5">
@@ -1090,11 +1727,19 @@ function AppShell() {
                               <Play className="w-3.5 h-3.5 text-orange-400 fill-current" />
                               <span>{hasVideo ? 'Video-Analyse öffnen' : 'Spiel öffnen'}</span>
                             </span>
-                            {g.manualBoxScore && (
-                              <span className="text-[11px] font-medium text-orange-300">
-                                Manueller Box Score
-                              </span>
-                            )}
+                            <div className="flex items-center gap-2">
+                              {g.completed && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded px-1.5 py-0.5">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  <span>Abgeschlossen</span>
+                                </span>
+                              )}
+                              {g.manualBoxScore && (
+                                <span className="text-[11px] font-medium text-orange-300">
+                                  Manueller Box Score
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
 
@@ -1309,27 +1954,29 @@ function AppShell() {
                           {' · '}
                           {g.awayTrackingMode === 'team_only' ? 'Gast: Team' : 'Gast: Spieler'}
                         </span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingGame(g);
-                              setGameModalOpen(true);
-                            }}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-                            title="Spiel bearbeiten"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteGame(g.id)}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
-                            title="Spiel löschen"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {!g.completed && canManageGame(g) && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingGame(g);
+                                setGameModalOpen(true);
+                              }}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+                              title="Spiel bearbeiten"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGame(g.id)}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                              title="Spiel löschen"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -1349,11 +1996,20 @@ function AppShell() {
             shotClassifications={shotClassifications}
             settings={settings}
             initialFocus={gameJumpTarget}
+            isPlayerView={currentUserRole === 'player'}
+            canManageGame={canManageGame(activeGame)}
+            canTrackStats={canTrackGame(activeGame)}
             onBack={() => setView('games')}
             onEditGame={() => {
               setEditingGame(activeGame);
               setGameModalOpen(true);
             }}
+            onToggleCompleted={
+              canManageGame(activeGame)
+                ? (nextCompleted) =>
+                    handleToggleGameCompleted(activeGame.id, nextCompleted)
+                : undefined
+            }
             onCreateEvent={(input) => handleCreateEvent(activeGame.id, input)}
             onUpdateEvent={(eventId, updates) =>
               handleUpdateEvent(activeGame.id, eventId, updates)
@@ -1376,8 +2032,9 @@ function AppShell() {
           />
         )}
 
-        {view === 'roster' && (
+        {view === 'roster' && canManageRoster && (
           <RosterManager
+            key={currentUserRole}
             players={players}
             teams={teams}
             customStats={customStats}
@@ -1395,6 +2052,13 @@ function AppShell() {
             }}
             onDeleteShotClassification={handleDeleteShotClassification}
             onSeedDefaultShotClassifications={handleSeedDefaultShotClassifications}
+            currentUserRole={currentUserRole}
+            assignedTeamIds={assignedTeamIds}
+            playerAccessList={playerAccessList}
+            onSavePlayerAccess={handleSavePlayerAccess}
+            onTogglePlayerAccessStatus={handleTogglePlayerAccessStatus}
+            onTogglePlayerStatPermission={handleTogglePlayerStatPermission}
+            onDeletePlayerAccess={handleDeletePlayerAccess}
             onOpenSettings={() => setView('settings')}
             onOpenPlayer={(playerId) => handleOpenPlayer(playerId, 'all', 'roster')}
           />
@@ -1433,6 +2097,7 @@ function AppShell() {
             tsaThresholds={settings.ptsPerTsaThresholds}
             tsaColors={settings.ptsPerTsaColors}
             selectedPlayerId={selectedProfilePlayerId}
+            linkedPlayerId={linkedPlayerId || undefined}
             onSelectPlayerId={setSelectedProfilePlayerId}
             teamFilter={playerTeamFilter}
             onTeamFilterChange={setPlayerTeamFilter}
@@ -1448,12 +2113,12 @@ function AppShell() {
                 ? 'Zurück zu Teams & Kader'
                 : undefined
             }
-            onOpenRoster={() => setView('roster')}
+            onOpenRoster={canManageRoster ? () => setView('roster') : undefined}
             onOpenGame={handleOpenGame}
           />
         )}
 
-        {view === 'settings' && (
+        {view === 'settings' && canManageRoster && (
           <SettingsPage
             settings={settings}
             shotClassifications={shotClassifications}
@@ -1482,6 +2147,7 @@ function AppShell() {
         players={players}
         defaultHomeTrackingMode={settings.defaultHomeTrackingMode}
         defaultAwayTrackingMode={settings.defaultAwayTrackingMode}
+        allowedTeamIds={currentUserRole === 'coach' ? assignedTeamIds : undefined}
         onClose={() => {
           setGameModalOpen(false);
           setEditingGame(null);

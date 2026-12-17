@@ -10,6 +10,7 @@ interface GameModalProps {
   players: Player[];
   defaultHomeTrackingMode?: TrackingMode;
   defaultAwayTrackingMode?: TrackingMode;
+  allowedTeamIds?: string[];
   onClose: () => void;
   onSave: (data: {
     id?: string;
@@ -28,6 +29,7 @@ interface GameModalProps {
     awayTrackingMode: TrackingMode;
     awayPlayerIds: string[];
     notes: string;
+    completed?: boolean;
     manualBoxScore?: boolean;
   }) => Promise<void>;
 }
@@ -39,6 +41,7 @@ export const GameModal: React.FC<GameModalProps> = ({
   players,
   defaultHomeTrackingMode = 'players',
   defaultAwayTrackingMode = 'team_only',
+  allowedTeamIds,
   onClose,
   onSave,
 }) => {
@@ -59,6 +62,7 @@ export const GameModal: React.FC<GameModalProps> = ({
   const [awayTeamColor, setAwayTeamColor] = useState('#38bdf8');
   const [awayTrackingMode, setAwayTrackingMode] = useState<TrackingMode>(defaultAwayTrackingMode);
   const [awayPlayerIds, setAwayPlayerIds] = useState<string[]>([]);
+  const [completed, setCompleted] = useState(false);
   const [manualBoxScore, setManualBoxScore] = useState(false);
 
   const [saving, setSaving] = useState(false);
@@ -83,9 +87,13 @@ export const GameModal: React.FC<GameModalProps> = ({
       setAwayTeamColor(initialGame.awayTeamColor);
       setAwayTrackingMode(initialGame.awayTrackingMode);
       setAwayPlayerIds(initialGame.awayPlayerIds);
+      setCompleted(Boolean(initialGame.completed));
       setManualBoxScore(Boolean(initialGame.manualBoxScore));
     } else {
-      const defaultTeam = teams[0];
+      const defaultTeam =
+        (allowedTeamIds && allowedTeamIds.length > 0
+          ? teams.find((t) => allowedTeamIds.includes(t.id))
+          : undefined) || teams[0];
       setTitle('');
       setDate(new Date().toISOString().slice(0, 10));
       setCompetition('');
@@ -101,9 +109,10 @@ export const GameModal: React.FC<GameModalProps> = ({
       setAwayTeamColor('#38bdf8');
       setAwayTrackingMode(defaultAwayTrackingMode);
       setAwayPlayerIds([]);
+      setCompleted(false);
       setManualBoxScore(false);
     }
-  }, [isOpen, initialGame, teams, defaultHomeTrackingMode, defaultAwayTrackingMode]);
+  }, [isOpen, initialGame, teams, defaultHomeTrackingMode, defaultAwayTrackingMode, allowedTeamIds]);
 
   if (!isOpen) return null;
 
@@ -159,6 +168,14 @@ export const GameModal: React.FC<GameModalProps> = ({
       setErrorMsg('Bitte gib einen gültigen YouTube-Link oder eine YouTube-Video-ID ein.');
       return;
     }
+    if (
+      allowedTeamIds &&
+      !allowedTeamIds.includes(homeTeamId) &&
+      !allowedTeamIds.includes(awayTeamId)
+    ) {
+      setErrorMsg('Als Coach muss mindestens eines deiner zugewiesenen Teams als Heim- oder Gastteam ausgewählt sein.');
+      return;
+    }
 
     const computedTitle =
       title.trim() || `${homeTeamName.trim() || 'Heim'} vs. ${awayTeamName.trim() || 'Gast'}`;
@@ -182,6 +199,7 @@ export const GameModal: React.FC<GameModalProps> = ({
         awayTrackingMode,
         awayPlayerIds: awayTrackingMode === 'team_only' ? [] : awayPlayerIds,
         notes,
+        completed,
         manualBoxScore,
       });
       onClose();
@@ -546,6 +564,25 @@ export const GameModal: React.FC<GameModalProps> = ({
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
             />
           </div>
+
+          {initialGame && (
+            <label className="flex items-start gap-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={completed}
+                onChange={(e) => setCompleted(e.target.checked)}
+                className="mt-0.5 rounded border-slate-700 bg-slate-900 text-orange-500 focus:ring-0"
+              />
+              <div>
+                <div className="text-xs font-semibold text-slate-200">
+                  Spiel als abgeschlossen markieren
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Blendet alle Eingabemasken, Tagging-Leisten und Bearbeitungsoptionen aus. Kann vom Coach jederzeit wieder freigegeben werden.
+                </div>
+              </div>
+            </label>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
             <button

@@ -1,8 +1,8 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -20,9 +20,6 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-
-const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -87,9 +84,86 @@ async function testConnection() {
 }
 void testConnection();
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export const QUIZ_LOCAL_DOMAIN = '@hoopiq.local';
+
+export function normalizeQuizLoginIdentifier(identifier: string): string {
+  const trimmed = identifier.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) return trimmed;
+  return `${trimmed}${QUIZ_LOCAL_DOMAIN}`;
+}
+
+export function isQuizLocalEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase().endsWith(QUIZ_LOCAL_DOMAIN);
+}
+
+export function formatLoginIdentifierForDisplay(email?: string | null): string {
+  const normalized = (email || '').trim().toLowerCase();
+  if (normalized.endsWith(QUIZ_LOCAL_DOMAIN)) {
+    return normalized.slice(0, -QUIZ_LOCAL_DOMAIN.length);
+  }
+  return email || '';
+}
+
+export function isAccountAccessVerified(user: User | null | undefined): boolean {
+  if (!user) return false;
+  if (user.emailVerified) return true;
+  return isQuizLocalEmail(user.email);
+}
+
+export async function signInWithQuizCredentials(
+  identifier: string,
+  password: string
+): Promise<User> {
+  const loginEmail = normalizeQuizLoginIdentifier(identifier);
+  if (!loginEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginEmail)) {
+    throw new Error('Bitte gib einen gültigen Benutzernamen oder eine E-Mail-Adresse ein.');
+  }
+  try {
+    const result = await signInWithEmailAndPassword(auth, loginEmail, password);
+    return result.user;
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      throw new Error('Benutzername / E-Mail oder Passwort der Quiz-App stimmt nicht.');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('Bitte gib einen gültigen Benutzernamen oder eine gültige E-Mail-Adresse ein.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Zu viele Anmeldeversuche. Bitte kurz warten und erneut versuchen.');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'E-Mail/Passwort-Anmeldung ist im gemeinsamen Firebase-Projekt noch nicht aktiviert. Bitte aktiviere den Anbieter E-Mail/Passwort in Firebase Authentication.'
+      );
+    }
+    throw err instanceof Error ? err : new Error('Anmeldung fehlgeschlagen.');
+  }
+}
+
+export async function sendVerificationEmailToCurrentUser(): Promise<void> {
+  if (!auth.currentUser) throw new Error('Nicht angemeldet.');
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function reloadCurrentUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await auth.currentUser.reload();
+  return auth.currentUser;
+}
+
+export const BOOTSTRAP_ADMIN_EMAIL = 'theveiter@gmail.com';
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
 }
 
 export async function signOutUser(): Promise<void> {

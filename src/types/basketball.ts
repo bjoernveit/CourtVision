@@ -83,11 +83,45 @@ export interface Game {
   awayTrackingMode: TrackingMode;
   awayPlayerIds: string[];
   notes: string;
+  completed?: boolean;
   manualBoxScore?: boolean;
   manualHomeBoxScore?: ManualBoxScoreEntry[];
   manualAwayBoxScore?: ManualBoxScoreEntry[];
   timelineOfficialStats?: TimelineOfficialStatsMap;
   quarterEndMarkers?: QuarterEndMarkers;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type PlayerAccessStatus = 'active' | 'revoked';
+
+export type WorkspaceRole = 'admin' | 'coach' | 'player';
+
+export interface PlayerAccessGrant {
+  id: string;
+  coachId: string;
+  coachName: string;
+  playerId: string;
+  playerName: string;
+  email: string;
+  role?: WorkspaceRole;
+  teamIds?: string[];
+  canTrackStats?: boolean;
+  status: PlayerAccessStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PlayerWorkspaceLink {
+  uid: string;
+  email: string;
+  coachId: string;
+  coachName: string;
+  playerId: string;
+  accessId: string;
+  role?: WorkspaceRole;
+  teamIds?: string[];
+  canTrackStats?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

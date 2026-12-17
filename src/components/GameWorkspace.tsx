@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Clock, Edit3, Film, Settings2, Tag } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Clock, Edit3, Film, Lock, Settings2, Tag, Unlock } from 'lucide-react';
 import type {
   CustomStat,
   CustomStatCategory,
@@ -60,8 +60,12 @@ interface GameWorkspaceProps {
     eventId?: string;
     nonce: number;
   } | null;
+  isPlayerView?: boolean;
+  canManageGame?: boolean;
+  canTrackStats?: boolean;
   onBack: () => void;
   onEditGame: () => void;
+  onToggleCompleted?: (completed: boolean) => Promise<void>;
   onCreateEvent: (input: {
     timestampSec: number;
     quarter: Quarter;
@@ -143,8 +147,12 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   shotClassifications,
   settings,
   initialFocus,
+  isPlayerView = false,
+  canManageGame,
+  canTrackStats,
   onBack,
   onEditGame,
+  onToggleCompleted,
   onCreateEvent,
   onUpdateEvent,
   onDeleteEvent,
@@ -185,9 +193,25 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     )
   );
   const [togglingManualMode, setTogglingManualMode] = useState(false);
+  const [togglingCompleted, setTogglingCompleted] = useState(false);
   const [manualModeError, setManualModeError] = useState('');
   const [boxStatMode, setBoxStatMode] = useState<'standard' | 'advanced'>('standard');
   const [editingTimelineOfficialStats, setEditingTimelineOfficialStats] = useState(false);
+
+  const effectiveCanManageGame =
+    canManageGame !== undefined ? canManageGame : !isPlayerView;
+  const effectiveCanTrackStats =
+    canTrackStats !== undefined ? canTrackStats : !isPlayerView;
+  const isReadOnly = Boolean(game.completed) || !effectiveCanTrackStats;
+
+  useEffect(() => {
+    if (isReadOnly) {
+      setPendingShot(null);
+      setFollowUp(null);
+      setEditingManualBoxScore(false);
+      setEditingTimelineOfficialStats(false);
+    }
+  }, [isReadOnly]);
 
   const preRollSecRef = useRef(preRollSec);
   preRollSecRef.current = preRollSec;
@@ -433,6 +457,23 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     setEditingTimelineOfficialStats(false);
   };
 
+  const handleToggleCompleted = async () => {
+    if (!effectiveCanManageGame || !onToggleCompleted || togglingCompleted) return;
+    setManualModeError('');
+    setTogglingCompleted(true);
+    try {
+      await onToggleCompleted(!game.completed);
+    } catch (err) {
+      setManualModeError(
+        err instanceof Error
+          ? err.message
+          : 'Spielstatus konnte nicht aktualisiert werden.'
+      );
+    } finally {
+      setTogglingCompleted(false);
+    }
+  };
+
   const handleTimeUpdate = useCallback((t: number, d: number) => {
     setCurrentTime(t);
     if (d > 0) {
@@ -637,6 +678,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   }, []);
 
   const handleSelectCourtLocation = useCallback((x: number, y: number, isThree: boolean) => {
+    if (gameRef.current.completed) return;
     if (teamSideRef.current === 'neutral') setTeamSide('home');
     setPendingShot({ x, y, isThree });
   }, []);
@@ -669,9 +711,17 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold font-display text-slate-100 truncate">
-              {game.title}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold font-display text-slate-100 truncate">
+                {game.title}
+              </h1>
+              {game.completed && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1 shrink-0">
+                  <Lock className="w-3 h-3" />
+                  <span>Abgeschlossen</span>
+                </span>
+              )}
+            </div>
             <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
               <span className="font-mono tabular-nums">{game.date}</span>
               {game.competition && (
@@ -778,20 +828,52 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onEditGame}
-            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Spiel-Setup</span>
-          </button>
+          {effectiveCanManageGame && onToggleCompleted && (
+            <button
+              type="button"
+              disabled={togglingCompleted}
+              onClick={handleToggleCompleted}
+              className={`px-3 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                game.completed
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+              }`}
+              title={
+                game.completed
+                  ? 'Bearbeitung und Stat-Erfassung wieder freigeben'
+                  : 'Spiel abschließen und alle Eingaben ausblenden'
+              }
+            >
+              {game.completed ? (
+                <>
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>{togglingCompleted ? 'Speichere...' : 'Bearbeitung freigeben'}</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{togglingCompleted ? 'Speichere...' : 'Spiel abschließen'}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {effectiveCanManageGame && !game.completed && (
+            <button
+              type="button"
+              onClick={onEditGame}
+              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>Spiel-Setup</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Upper Workbench: Left (Video + Scrubber) | Right (Input Panel QuickTagger) */}
+      {/* Upper Workbench: Left (Video + Scrubber) | Right (Input Panel QuickTagger when editable) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-7 space-y-3">
+        <div className={`${isReadOnly ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-3`}>
           {game.youtubeVideoId ? (
             <>
               <YouTubePlayer
@@ -813,6 +895,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 liveScore={liveVideoScore}
                 onFullscreenElementChange={setFullscreenContainer}
                 fullscreenStatBar={
+                  isReadOnly ? undefined : (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {/* Wurf +/- */}
                     <div className="group relative grid grid-cols-2 h-8 w-28 rounded-lg border border-slate-700/90 hover:border-slate-500/90 bg-slate-900 overflow-hidden shrink-0">
@@ -956,6 +1039,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                       <span>Spielzug / Tag</span>
                     </button>
                   </div>
+                  )
                 }
                 onTimeUpdate={handleTimeUpdate}
               />
@@ -969,7 +1053,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 activeEventId={activeEventId}
                 preRollSec={preRollSec}
                 quarterEndMarkers={game.quarterEndMarkers}
-                onUpdateQuarterEndMarkers={onUpdateQuarterEndMarkers}
+                readOnly={isReadOnly}
+                onUpdateQuarterEndMarkers={isReadOnly ? undefined : onUpdateQuarterEndMarkers}
                 onPreRollChange={setPreRollSec}
                 onSeek={handleSeek}
                 onSelectEvent={handleSelectEvent}
@@ -983,55 +1068,61 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                   Kein YouTube-Video hinterlegt
                 </h3>
                 <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-                  Du kannst den Box Score dieses Spiels unten direkt pflegen oder jederzeit ein Video im Spiel-Setup ergänzen.
+                  {isReadOnly
+                    ? 'Für dieses Spiel ist kein Video hinterlegt. Box Score und Statistiken können unten eingesehen werden.'
+                    : 'Du kannst den Box Score dieses Spiels unten direkt pflegen oder jederzeit ein Video im Spiel-Setup ergänzen.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onEditGame}
-                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors"
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span>Video im Spiel-Setup hinterlegen</span>
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={onEditGame}
+                  className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>Video im Spiel-Setup hinterlegen</span>
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        <div className="lg:col-span-5">
-          <QuickTagger
-            ref={quickTaggerRef}
-            game={game}
-            playersById={playersById}
-            customStats={customStats}
-            shotClassifications={shotClassifications}
-            playTags={settings.playTags}
-            turnoverReasons={settings.turnoverReasons}
-            shotChartEvents={filteredEvents}
-            autoKeepShotClassifications={settings.autoKeepShotClassifications}
-            enableFollowUpPrompts={settings.enableFollowUpPrompts}
-            currentTime={currentTime}
-            quarter={quarter}
-            autoQuarterActive={hasAutoQuarters}
-            onQuarterChange={setQuarter}
-            teamSide={teamSide}
-            onTeamSideChange={setTeamSide}
-            selectedPlayerId={selectedPlayerId}
-            onSelectPlayerId={setSelectedPlayerId}
-            pendingShot={pendingShot}
-            onClearPendingShot={handleClearPendingShot}
-            followUp={followUp}
-            onDismissFollowUp={handleDismissFollowUp}
-            onLogEvent={handleLogEvent}
-            onSetTurnoverReason={handleSetTurnoverReason}
-            onCreateCustomStat={onCreateCustomStat}
-            onCreateShotClassification={onCreateShotClassification}
-            onSeedDefaultShotClassifications={onSeedDefaultShotClassifications}
-            onAddPlayTag={onAddPlayTag}
-            onAddTurnoverReason={onAddTurnoverReason}
-            fullscreenContainer={fullscreenContainer}
-          />
-        </div>
+        {!isReadOnly && (
+          <div className="lg:col-span-5">
+            <QuickTagger
+              ref={quickTaggerRef}
+              game={game}
+              playersById={playersById}
+              customStats={customStats}
+              shotClassifications={shotClassifications}
+              playTags={settings.playTags}
+              turnoverReasons={settings.turnoverReasons}
+              shotChartEvents={filteredEvents}
+              autoKeepShotClassifications={settings.autoKeepShotClassifications}
+              enableFollowUpPrompts={settings.enableFollowUpPrompts}
+              currentTime={currentTime}
+              quarter={quarter}
+              autoQuarterActive={hasAutoQuarters}
+              onQuarterChange={setQuarter}
+              teamSide={teamSide}
+              onTeamSideChange={setTeamSide}
+              selectedPlayerId={selectedPlayerId}
+              onSelectPlayerId={setSelectedPlayerId}
+              pendingShot={pendingShot}
+              onClearPendingShot={handleClearPendingShot}
+              followUp={followUp}
+              onDismissFollowUp={handleDismissFollowUp}
+              onLogEvent={handleLogEvent}
+              onSetTurnoverReason={handleSetTurnoverReason}
+              onCreateCustomStat={onCreateCustomStat}
+              onCreateShotClassification={onCreateShotClassification}
+              onSeedDefaultShotClassifications={onSeedDefaultShotClassifications}
+              onAddPlayTag={onAddPlayTag}
+              onAddTurnoverReason={onAddTurnoverReason}
+              fullscreenContainer={fullscreenContainer}
+            />
+          </div>
+        )}
       </div>
 
       {/* Lower Section: Zeitliste & Shot Chart unter dem Video */}
@@ -1095,7 +1186,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold font-display text-slate-100">
-                    Shot Chart (interaktiv)
+                    {isReadOnly ? 'Shot Chart' : 'Shot Chart (interaktiv)'}
                   </h3>
                   <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                     {(['all', 'home', 'away'] as const).map((side) => (
@@ -1124,9 +1215,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                   playersById={playersById}
                   homeColor={game.homeTeamColor}
                   awayColor={game.awayTeamColor}
-                  interactive
-                  pendingShot={pendingShot}
-                  onSelectCourtLocation={handleSelectCourtLocation}
+                  interactive={!isReadOnly}
+                  pendingShot={isReadOnly ? null : pendingShot}
+                  onSelectCourtLocation={isReadOnly ? undefined : handleSelectCourtLocation}
                   onSelectShotEvent={handleSelectEvent}
                   compact
                 />
@@ -1147,6 +1238,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 currentTime={currentTime}
                 hasVideo={Boolean(game.youtubeVideoId)}
                 currentQuarter={autoQuarterForCurrentTime ?? quarter}
+                readOnly={isReadOnly}
                 onFilterChange={setFilter}
                 onResetFilter={handleResetFilter}
                 onSelectEvent={handleSelectEvent}
@@ -1162,7 +1254,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold font-display text-slate-100">
-                  Shot Chart (interaktiv)
+                  {isReadOnly ? 'Shot Chart' : 'Shot Chart (interaktiv)'}
                 </h3>
                 <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                   {(['all', 'home', 'away'] as const).map((side) => (
@@ -1191,9 +1283,9 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 playersById={playersById}
                 homeColor={game.homeTeamColor}
                 awayColor={game.awayTeamColor}
-                interactive
-                pendingShot={pendingShot}
-                onSelectCourtLocation={handleSelectCourtLocation}
+                interactive={!isReadOnly}
+                pendingShot={isReadOnly ? null : pendingShot}
+                onSelectCourtLocation={isReadOnly ? undefined : handleSelectCourtLocation}
                 onSelectShotEvent={handleSelectEvent}
                 compact={false}
               />
@@ -1215,6 +1307,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             currentTime={currentTime}
             hasVideo={Boolean(game.youtubeVideoId)}
             currentQuarter={autoQuarterForCurrentTime ?? quarter}
+            readOnly={isReadOnly}
             onFilterChange={setFilter}
             onResetFilter={handleResetFilter}
             onSelectEvent={handleSelectEvent}
@@ -1281,7 +1374,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
               </button>
             </div>
 
-            {!game.manualBoxScore &&
+            {!isReadOnly &&
+              !game.manualBoxScore &&
               onUpdateTimelineOfficialStats &&
               !editingTimelineOfficialStats &&
               (homeBox.rows.some((r) => !r.isTeamRow) ||
@@ -1296,7 +1390,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 </button>
               )}
 
-            {onUpdateManualBoxScore && (
+            {!isReadOnly && onUpdateManualBoxScore && (
               <>
                 <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
                   <button
@@ -1347,7 +1441,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           </div>
         )}
 
-        {!game.manualBoxScore && editingTimelineOfficialStats && (
+        {!isReadOnly && !game.manualBoxScore && editingTimelineOfficialStats && (
           <TimelineOfficialStatsEditor
             key={`${game.id}_official_stats`}
             game={game}
@@ -1365,7 +1459,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 text-center text-xs text-slate-400">
             Lade Box Score...
           </div>
-        ) : game.manualBoxScore && editingManualBoxScore ? (
+        ) : !isReadOnly && game.manualBoxScore && editingManualBoxScore ? (
           <ManualBoxScoreEditor
             key={`${game.id}_${game.manualHomeBoxScore?.length || 0}_${game.manualAwayBoxScore?.length || 0}`}
             game={game}

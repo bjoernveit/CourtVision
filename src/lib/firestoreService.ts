@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -21,7 +22,10 @@ import type {
   GameEvent,
   ManualBoxScoreEntry,
   Player,
+  PlayerAccessGrant,
+  PlayerAccessStatus,
   PlayerPosition,
+  PlayerWorkspaceLink,
   PlayOutcome,
   Quarter,
   QuarterEndMarkers,
@@ -32,8 +36,17 @@ import type {
   TimelineOfficialStatValue,
   TrackingMode,
   UserSettings,
+  WorkspaceRole,
 } from '../types/basketball';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isAccountAccessVerified,
+  isQuizLocalEmail,
+  normalizeQuizLoginIdentifier,
+  OperationType,
+} from './firebase';
 import {
   clampMinutesSec,
   clampPlusMinus,
@@ -528,6 +541,7 @@ export async function saveGame(
     awayTrackingMode: TrackingMode;
     awayPlayerIds: string[];
     notes: string;
+    completed?: boolean;
     manualBoxScore?: boolean;
   }
 ): Promise<Game> {
@@ -553,12 +567,13 @@ export async function saveGame(
     awayTrackingMode: input.awayTrackingMode,
     awayPlayerIds: input.awayPlayerIds.slice(0, LIMITS.GAME_PLAYERS_MAX),
     notes: sanitizeString(input.notes, LIMITS.GAME_NOTES_MAX),
+    completed: Boolean(input.completed),
     manualBoxScore: Boolean(input.manualBoxScore),
   };
 
   try {
     if (input.id) {
-      await updateDoc(doc(db, 'games', id), {
+      await repairAndUpdateGameDoc(id, {
         ...payload,
         updatedAt: serverTimestamp(),
       });
@@ -590,7 +605,7 @@ const GAME_ALLOWED_KEYS = new Set([
   'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
   'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
   'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-  'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+  'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
   'quarterEndMarkers', 'createdAt', 'updatedAt',
 ]);
 
@@ -614,7 +629,7 @@ const GAME_UPDATE_ALLOWED_AFFECTED_KEYS = new Set([
   'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
   'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
   'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-  'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+  'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
   'quarterEndMarkers', 'updatedAt',
 ]);
 
@@ -687,6 +702,12 @@ function diagnoseManualEntryRuleIssues(
   ) {
     out.push(`${label}[0].customCounts ungültig`);
   }
+  if (e.minutesSec !== undefined) {
+    checkNum('minutesSec', 0, 6000);
+  }
+  if (e.plusMinus !== undefined) {
+    checkNum('plusMinus', -200, 200);
+  }
   return out;
 }
 
@@ -699,7 +720,7 @@ function diagnoseGameUpdateRuleIssues(
 ): string[] {
   const issues: string[] = [];
   if (!uid) issues.push('auth.uid fehlt');
-  if (!auth.currentUser?.emailVerified) issues.push('email_verified != true');
+  if (!isAccountAccessVerified(auth.currentUser)) issues.push('email_verified != true');
   if (!LIMITS.ID_PATTERN.test(gameId) || gameId.length < 1 || gameId.length > 128) {
     issues.push(`gameId ungültig (${gameId})`);
   }
@@ -763,6 +784,13 @@ function diagnoseGameUpdateRuleIssues(
   }
   if (typeof merged.notes !== 'string' || merged.notes.length > 1000) {
     issues.push(`notes ungültig`);
+  }
+  if (
+    merged.completed !== undefined &&
+    merged.completed !== null &&
+    typeof merged.completed !== 'boolean'
+  ) {
+    issues.push(`completed ungültig (${typeof merged.completed})`);
   }
   if (
     merged.manualBoxScore !== undefined &&
@@ -1005,11 +1033,54 @@ async function repairAndUpdateGameDoc(
           repair.awayPlayerIds = [];
         }
         if (
+          existing.completed !== undefined &&
+          existing.completed !== null &&
+          typeof existing.completed !== 'boolean'
+        ) {
+          repair.completed = Boolean(existing.completed);
+        }
+        if (
+          existing.manualBoxScore !== undefined &&
+          existing.manualBoxScore !== null &&
+          typeof existing.manualBoxScore !== 'boolean'
+        ) {
+          repair.manualBoxScore = Boolean(existing.manualBoxScore);
+        }
+        if (existing.manualHomeBoxScore !== undefined && existing.manualHomeBoxScore !== null) {
+          if (
+            !Array.isArray(existing.manualHomeBoxScore) ||
+            existing.manualHomeBoxScore.length > 30 ||
+            (existing.manualHomeBoxScore.length > 0 &&
+              diagnoseManualEntryRuleIssues('manualHomeBoxScore', existing.manualHomeBoxScore[0]).length > 0)
+          ) {
+            repair.manualHomeBoxScore = Array.isArray(existing.manualHomeBoxScore)
+              ? sanitizeManualBoxScoreEntries(existing.manualHomeBoxScore)
+              : [];
+          }
+        }
+        if (existing.manualAwayBoxScore !== undefined && existing.manualAwayBoxScore !== null) {
+          if (
+            !Array.isArray(existing.manualAwayBoxScore) ||
+            existing.manualAwayBoxScore.length > 30 ||
+            (existing.manualAwayBoxScore.length > 0 &&
+              diagnoseManualEntryRuleIssues('manualAwayBoxScore', existing.manualAwayBoxScore[0]).length > 0)
+          ) {
+            repair.manualAwayBoxScore = Array.isArray(existing.manualAwayBoxScore)
+              ? sanitizeManualBoxScoreEntries(existing.manualAwayBoxScore)
+              : [];
+          }
+        }
+        if (
           existing.quarterEndMarkers !== undefined &&
           existing.quarterEndMarkers !== null &&
           !isValidQuarterMarkersForRule(existing.quarterEndMarkers)
         ) {
           repair.quarterEndMarkers = sanitizeQuarterEndMarkers(existing.quarterEndMarkers);
+        }
+        for (const k of Object.keys(existing)) {
+          if (!GAME_ALLOWED_KEYS.has(k) && !(k in clean)) {
+            repair[k] = deleteField();
+          }
         }
 
         if (Object.keys(repair).length > 0) {
@@ -1027,20 +1098,57 @@ async function repairAndUpdateGameDoc(
           existing,
           merged,
           { ...repair, ...clean },
-          auth.currentUser?.uid || ''
+          typeof existing.ownerId === 'string' ? existing.ownerId : auth.currentUser?.uid || ''
         );
+        if (existing.completed === true && clean.completed !== false) {
+          issues.push('Spiel ist bereits abgeschlossen (completed=true)');
+        }
+        let accessDiag = '';
+        const currentUser = auth.currentUser;
+        if (currentUser?.uid) {
+          try {
+            const linkSnap = await getDoc(doc(db, 'playerLinks', currentUser.uid));
+            if (!linkSnap.exists()) {
+              accessDiag = `linkMissing(owner=${String(existing.ownerId)},uid=${currentUser.uid})`;
+            } else {
+              const ld = linkSnap.data() as Record<string, unknown>;
+              const accId = typeof ld.accessId === 'string' ? ld.accessId : '';
+              let accInfo = 'accessNotChecked';
+              if (accId) {
+                try {
+                  const accSnap = await getDoc(doc(db, 'playerAccess', accId));
+                  if (accSnap.exists()) {
+                    const ad = accSnap.data() as Record<string, unknown>;
+                    accInfo = `accRole=${String(ad.role ?? 'none')},accStatus=${String(ad.status)},accCoach=${String(ad.coachId)},accEmail=${String(ad.email)}`;
+                  } else {
+                    accInfo = 'accMissing';
+                  }
+                } catch (accErr) {
+                  accInfo = `accErr=${accErr instanceof Error ? accErr.message : String(accErr)}`;
+                }
+              }
+              accessDiag = `owner=${String(existing.ownerId)},linkCoach=${String(ld.coachId)},linkRole=${String(ld.role ?? 'none')},${accInfo}`;
+            }
+          } catch (linkErr) {
+            accessDiag = `linkErr=${linkErr instanceof Error ? linkErr.message : String(linkErr)}`;
+          }
+        }
         lastManualBoxRuleDiagnosis =
           issues.length > 0
-            ? issues.join('; ')
-            : `Alle Standard-Checks ok (createdAtTs=${existing.createdAt instanceof Timestamp}, qMarkers=${JSON.stringify(merged.quarterEndMarkers ?? null)}, repair=${Object.keys(repair).join(',') || 'none'})`;
-        console.error('ManualBoxScore rule diagnosis:', lastManualBoxRuleDiagnosis);
+            ? `${issues.join('; ')}${accessDiag ? ` (${accessDiag})` : ''}`
+            : `Alle Standard-Checks ok (createdAtTs=${existing.createdAt instanceof Timestamp}, completed=${String(existing.completed)}, qMarkers=${JSON.stringify(merged.quarterEndMarkers ?? null)}, repair=${Object.keys(repair).join(',') || 'none'}${accessDiag ? `, ${accessDiag}` : ''})`;
+        console.error('Game update rule diagnosis:', lastManualBoxRuleDiagnosis);
       } else {
         lastManualBoxRuleDiagnosis = 'Spieldokument existiert nicht in Firestore.';
       }
     } catch (diagErr) {
       lastManualBoxRuleDiagnosis = `Diagnose fehlgeschlagen: ${diagErr instanceof Error ? diagErr.message : String(diagErr)}`;
     }
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const wrappedErr = lastManualBoxRuleDiagnosis
+      ? new Error(`${baseMsg} [Diagnose: ${lastManualBoxRuleDiagnosis}]`)
+      : err;
+    handleFirestoreError(wrappedErr, OperationType.UPDATE, path);
   }
 }
 
@@ -1205,17 +1313,24 @@ export async function updateGameQuarterEndMarkers(
   gameId: string,
   markers: QuarterEndMarkers
 ): Promise<QuarterEndMarkers> {
-  const path = `games/${gameId}`;
   const cleanMarkers = sanitizeQuarterEndMarkers(markers);
-  try {
-    await updateDoc(doc(db, 'games', gameId), {
-      quarterEndMarkers: cleanMarkers,
-      updatedAt: serverTimestamp(),
-    });
-    return cleanMarkers;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await repairAndUpdateGameDoc(gameId, {
+    quarterEndMarkers: cleanMarkers,
+    updatedAt: serverTimestamp(),
+  });
+  return cleanMarkers;
+}
+
+export async function updateGameCompleted(
+  gameId: string,
+  completed: boolean
+): Promise<boolean> {
+  const val = Boolean(completed);
+  await repairAndUpdateGameDoc(gameId, {
+    completed: val,
+    updatedAt: serverTimestamp(),
+  });
+  return val;
 }
 
 export async function deleteGameDoc(gameId: string): Promise<void> {
@@ -1224,6 +1339,266 @@ export async function deleteGameDoc(gameId: string): Promise<void> {
     await deleteDoc(doc(db, 'games', gameId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Player Access & Quiz-App Workspace Coupling ---
+export async function fetchCoachPlayerAccessList(
+  coachId: string
+): Promise<PlayerAccessGrant[]> {
+  const path = 'playerAccess';
+  try {
+    const q = query(
+      collection(db, path),
+      where('coachId', '==', coachId),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const raw = d.data() as Omit<PlayerAccessGrant, 'id'>;
+        return {
+          id: d.id,
+          ...raw,
+          role: (raw.role === 'admin' || raw.role === 'coach' ? raw.role : 'player') as WorkspaceRole,
+          teamIds: Array.isArray(raw.teamIds) ? raw.teamIds : [],
+          canTrackStats: Boolean(raw.canTrackStats),
+        };
+      })
+      .sort((a, b) => a.email.localeCompare(b.email, 'de'));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function savePlayerAccessGrant(
+  coachId: string,
+  coachName: string,
+  input: {
+    id?: string;
+    email: string;
+    playerId: string;
+    playerName: string;
+    role?: WorkspaceRole;
+    teamIds?: string[];
+    canTrackStats?: boolean;
+    status?: PlayerAccessStatus;
+  }
+): Promise<PlayerAccessGrant> {
+  const id = input.id || generateSafeId('pacc');
+  const path = `playerAccess/${id}`;
+  const normalizedEmail = normalizeQuizLoginIdentifier(sanitizeString(input.email, 150));
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    throw new Error('Bitte gib einen gültigen Benutzernamen oder eine gültige E-Mail-Adresse ein.');
+  }
+  const cleanCoachName = sanitizeString(coachName, 100) || 'Admin';
+  const role: WorkspaceRole =
+    input.role === 'admin' || input.role === 'coach' ? input.role : 'player';
+  const teamIds = (input.teamIds || [])
+    .map((tid) => sanitizeString(tid, 128))
+    .filter(Boolean)
+    .slice(0, 20);
+  const canTrackStats =
+    role === 'admin' || role === 'coach' ? true : Boolean(input.canTrackStats);
+
+  const payload = {
+    coachName: cleanCoachName,
+    playerId: sanitizeString(input.playerId || '', 128),
+    playerName: sanitizeString(input.playerName || '', LIMITS.PLAYER_NAME_MAX),
+    email: normalizedEmail,
+    role,
+    teamIds,
+    canTrackStats,
+    status: (input.status === 'revoked' ? 'revoked' : 'active') as PlayerAccessStatus,
+  };
+
+  try {
+    if (input.id) {
+      await updateDoc(doc(db, 'playerAccess', id), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'playerAccess', id), {
+        coachId,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { id, coachId, ...payload };
+  } catch (err) {
+    handleFirestoreError(err, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function togglePlayerAccessStatus(
+  accessId: string,
+  status: PlayerAccessStatus
+): Promise<void> {
+  const path = `playerAccess/${accessId}`;
+  try {
+    await updateDoc(doc(db, 'playerAccess', accessId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function togglePlayerStatTrackingPermission(
+  accessId: string,
+  canTrackStats: boolean
+): Promise<void> {
+  const path = `playerAccess/${accessId}`;
+  try {
+    await updateDoc(doc(db, 'playerAccess', accessId), {
+      canTrackStats: Boolean(canTrackStats),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePlayerAccessGrant(accessId: string): Promise<void> {
+  const path = `playerAccess/${accessId}`;
+  try {
+    await deleteDoc(doc(db, 'playerAccess', accessId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function resolvePlayerWorkspaceAccess(
+  uid: string,
+  email: string | null | undefined,
+  emailVerified: boolean,
+  preferredCoachId?: string
+): Promise<{
+  activeLink: PlayerWorkspaceLink | null;
+  availableGrants: PlayerAccessGrant[];
+}> {
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  const hasTrustedIdentity = emailVerified || isQuizLocalEmail(normalizedEmail);
+  if (!uid || !normalizedEmail || !hasTrustedIdentity) {
+    return { activeLink: null, availableGrants: [] };
+  }
+
+  const grantsPath = 'playerAccess';
+  let availableGrants: PlayerAccessGrant[] = [];
+  try {
+    const q = query(
+      collection(db, grantsPath),
+      where('email', '==', normalizedEmail),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    availableGrants = snap.docs
+      .map((d) => {
+        const raw = d.data() as Omit<PlayerAccessGrant, 'id'>;
+        return {
+          id: d.id,
+          ...raw,
+          role: (raw.role === 'admin' || raw.role === 'coach' ? raw.role : 'player') as WorkspaceRole,
+          teamIds: Array.isArray(raw.teamIds) ? raw.teamIds : [],
+          canTrackStats: Boolean(raw.canTrackStats),
+        };
+      })
+      .filter((g) => g.status === 'active')
+      .sort((a, b) => a.coachName.localeCompare(b.coachName, 'de'));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, grantsPath);
+  }
+
+  const linkPath = `playerLinks/${uid}`;
+  const linkRef = doc(db, 'playerLinks', uid);
+
+  try {
+    const existingSnap = await getDoc(linkRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Partial<PlayerWorkspaceLink>)
+      : null;
+
+    if (availableGrants.length === 0) {
+      if (existingSnap.exists()) {
+        await deleteDoc(linkRef);
+      }
+      return { activeLink: null, availableGrants: [] };
+    }
+
+    const chosenGrant =
+      (preferredCoachId
+        ? availableGrants.find((g) => g.coachId === preferredCoachId)
+        : undefined) ||
+      (existingData?.accessId
+        ? availableGrants.find((g) => g.id === existingData.accessId)
+        : undefined) ||
+      availableGrants[0];
+
+    const grantRole: WorkspaceRole =
+      chosenGrant.role === 'admin' || chosenGrant.role === 'coach'
+        ? chosenGrant.role
+        : 'player';
+    const grantTeamIds = Array.isArray(chosenGrant.teamIds) ? chosenGrant.teamIds : [];
+    const grantCanTrack = Boolean(chosenGrant.canTrackStats);
+
+    const existingTeamIds = Array.isArray(existingData?.teamIds)
+      ? existingData.teamIds
+      : [];
+    const teamIdsDiffer =
+      existingTeamIds.length !== grantTeamIds.length ||
+      existingTeamIds.some((id, idx) => id !== grantTeamIds[idx]);
+
+    const needsSync =
+      !existingData ||
+      existingData.accessId !== chosenGrant.id ||
+      existingData.coachId !== chosenGrant.coachId ||
+      existingData.coachName !== chosenGrant.coachName ||
+      (existingData.playerId || '') !== (chosenGrant.playerId || '') ||
+      existingData.email !== normalizedEmail ||
+      existingData.role !== grantRole ||
+      Boolean(existingData.canTrackStats) !== grantCanTrack ||
+      teamIdsDiffer;
+
+    const nextLink: PlayerWorkspaceLink = {
+      uid,
+      email: normalizedEmail,
+      coachId: chosenGrant.coachId,
+      coachName: chosenGrant.coachName,
+      playerId: chosenGrant.playerId || '',
+      accessId: chosenGrant.id,
+      role: grantRole,
+      teamIds: grantTeamIds,
+      canTrackStats: grantCanTrack,
+    };
+
+    if (needsSync) {
+      if (existingSnap.exists()) {
+        await updateDoc(linkRef, {
+          email: nextLink.email,
+          coachId: nextLink.coachId,
+          coachName: nextLink.coachName,
+          playerId: nextLink.playerId,
+          accessId: nextLink.accessId,
+          role: grantRole,
+          teamIds: grantTeamIds,
+          canTrackStats: grantCanTrack,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(linkRef, {
+          ...nextLink,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    return { activeLink: nextLink, availableGrants };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, linkPath);
   }
 }
 

@@ -19,6 +19,7 @@ interface InteractiveTimelineProps {
   activeEventId: string | null;
   preRollSec: number;
   quarterEndMarkers?: QuarterEndMarkers;
+  readOnly?: boolean;
   onUpdateQuarterEndMarkers?: (markers: QuarterEndMarkers) => Promise<void>;
   onPreRollChange: (sec: number) => void;
   onSeek: (sec: number) => void;
@@ -34,6 +35,7 @@ export const InteractiveTimeline: React.FC<InteractiveTimelineProps> = React.mem
   activeEventId,
   preRollSec,
   quarterEndMarkers,
+  readOnly = false,
   onUpdateQuarterEndMarkers,
   onPreRollChange,
   onSeek,
@@ -485,7 +487,7 @@ export const InteractiveTimeline: React.FC<InteractiveTimelineProps> = React.mem
       </div>
 
       {/* Quarter-End Marker Controls */}
-      {onUpdateQuarterEndMarkers && (
+      {!readOnly && onUpdateQuarterEndMarkers && (
         <div className="pt-1 border-t border-slate-800/80 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">

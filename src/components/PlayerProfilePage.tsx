@@ -52,6 +52,7 @@ interface PlayerProfilePageProps {
   tsaThresholds?: [number, number, number];
   tsaColors?: [string, string, string, string];
   selectedPlayerId: string;
+  linkedPlayerId?: string;
   onSelectPlayerId: (id: string) => void;
   teamFilter: string;
   onTeamFilterChange: (teamId: string) => void;
@@ -105,6 +106,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
   tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
   tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
   selectedPlayerId,
+  linkedPlayerId,
   onSelectPlayerId,
   teamFilter,
   onTeamFilterChange,
@@ -710,6 +712,11 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
             <h1 className="text-2xl sm:text-3xl font-bold font-display text-slate-100 leading-tight [text-wrap:balance]">
               {player?.name || 'Spielerseite'}
             </h1>
+            {linkedPlayerId && player?.id === linkedPlayerId && (
+              <span className="text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded">
+                Dein Spielerprofil
+              </span>
+            )}
           </div>
 
           {player && (
@@ -745,6 +752,21 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
           {loadingAllEvents && (
             <span className="text-xs text-slate-400">Lade Spieldaten...</span>
           )}
+
+          {linkedPlayerId &&
+            linkedPlayerId !== selectedPlayerId &&
+            players.some((p) => p.id === linkedPlayerId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectPlayerId(linkedPlayerId);
+                  onTeamFilterChange('all');
+                }}
+                className="px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-medium whitespace-nowrap"
+              >
+                Zu meinem Profil
+              </button>
+            )}
 
           <select
             aria-label="Spieler auswählen"

@@ -9,8 +9,250 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isQuizLocalUser() {
+      return request.auth != null
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 14
+        && request.auth.token.email.size() <= 150
+        && request.auth.token.email.lower().matches('^[^@ ]+@hoopiq\\.local$')
+        && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && (request.auth.token.email_verified == true || isQuizLocalUser());
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3;
+    }
+
+    function isBootstrappedAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'theveiter@gmail.com';
+    }
+
+    function isActiveAccessPair(link, access) {
+      return access.data.status == 'active'
+        && access.data.email == request.auth.token.email.lower()
+        && access.data.coachId == link.data.coachId;
+    }
+
+    function isActiveLinkDoc(link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && isActiveAccessPair(
+          link,
+          get(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        );
+    }
+
+    function hasActiveLink() {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+        && isActiveLinkDoc(
+          get(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+        );
+    }
+
+    function linkAccess() {
+      return get(/databases/$(database)/documents/playerAccess/$(get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)).data.accessId)).data;
+    }
+
+    function effectiveRole(accessData) {
+      return ('role' in accessData) ? accessData.role : 'player';
+    }
+
+    function effectiveTeamIds(accessData) {
+      return ('teamIds' in accessData) ? accessData.teamIds : [];
+    }
+
+    function effectiveCanTrackStats(accessData) {
+      return ('canTrackStats' in accessData) && accessData.canTrackStats == true;
+    }
+
+    function isAccessAdmin(ownerId, accessData) {
+      return accessData.coachId == ownerId && effectiveRole(accessData) == 'admin';
+    }
+
+    function isAccessCoach(ownerId, accessData) {
+      return accessData.coachId == ownerId && effectiveRole(accessData) == 'coach';
+    }
+
+    function isAccessCoachForTeam(ownerId, teamId, accessData) {
+      return isAccessCoach(ownerId, accessData)
+        && isValidId(teamId)
+        && teamId in effectiveTeamIds(accessData);
+    }
+
+    function isAccessCoachForGame(ownerId, gameData, accessData) {
+      return isAccessCoach(ownerId, accessData)
+        && (
+          (gameData.homeTeamId != '' && gameData.homeTeamId in effectiveTeamIds(accessData))
+          || (gameData.awayTeamId != '' && gameData.awayTeamId in effectiveTeamIds(accessData))
+        );
+    }
+
+    function isAccessPlayerCanTrackGame(ownerId, gameData, accessData) {
+      return accessData.coachId == ownerId
+        && effectiveRole(accessData) == 'player'
+        && effectiveCanTrackStats(accessData)
+        && (
+          effectiveTeamIds(accessData).size() == 0
+          || (gameData.homeTeamId != '' && gameData.homeTeamId in effectiveTeamIds(accessData))
+          || (gameData.awayTeamId != '' && gameData.awayTeamId in effectiveTeamIds(accessData))
+        );
+    }
+
+    function isAdminPair(ownerId, link, access) {
+      return isActiveAccessPair(link, access) && isAccessAdmin(ownerId, access.data);
+    }
+
+    function isAdminLink(ownerId, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && isAdminPair(ownerId, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function isCoachPair(ownerId, link, access) {
+      return isActiveAccessPair(link, access) && isAccessCoach(ownerId, access.data);
+    }
+
+    function isCoachLink(ownerId, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && isCoachPair(ownerId, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function isCoachTeamPair(ownerId, teamId, link, access) {
+      return isActiveAccessPair(link, access) && isAccessCoachForTeam(ownerId, teamId, access.data);
+    }
+
+    function isCoachTeamLink(ownerId, teamId, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && isCoachTeamPair(ownerId, teamId, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function isCoachGamePair(ownerId, gameData, link, access) {
+      return isActiveAccessPair(link, access) && isAccessCoachForGame(ownerId, gameData, access.data);
+    }
+
+    function isCoachGameLink(ownerId, gameData, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && isCoachGamePair(ownerId, gameData, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function canReadPair(ownerId, link, access) {
+      return isActiveAccessPair(link, access) && access.data.coachId == ownerId;
+    }
+
+    function canReadLink(ownerId, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && canReadPair(ownerId, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function canTrackPair(ownerId, gameData, link, access) {
+      return isActiveAccessPair(link, access) && (
+        isAccessAdmin(ownerId, access.data)
+        || isAccessCoachForGame(ownerId, gameData, access.data)
+        || isAccessPlayerCanTrackGame(ownerId, gameData, access.data)
+      );
+    }
+
+    function canTrackLink(ownerId, gameData, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && canTrackPair(ownerId, gameData, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function canModifyGamePair(oldGame, newGame, link, access) {
+      return isActiveAccessPair(link, access) && (
+        isAccessAdmin(oldGame.ownerId, access.data)
+        || (
+          isAccessCoachForGame(oldGame.ownerId, oldGame, access.data)
+          && isAccessCoachForGame(newGame.ownerId, newGame, access.data)
+        )
+      );
+    }
+
+    function canModifyGameLink(oldGame, newGame, link) {
+      return isValidId(link.data.accessId)
+        && exists(/databases/$(database)/documents/playerAccess/$(link.data.accessId))
+        && canModifyGamePair(oldGame, newGame, link, get(/databases/$(database)/documents/playerAccess/$(link.data.accessId)));
+    }
+
+    function isWorkspaceAdmin(ownerId) {
+      return isSignedIn() && isValidId(ownerId) && (
+        (isBootstrappedAdmin() && ownerId == request.auth.uid)
+        || (
+          hasVerifiedEmail()
+          && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+          && isAdminLink(ownerId, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)))
+        )
+      );
+    }
+
+    function isWorkspaceCoach(ownerId) {
+      return isSignedIn() && isValidId(ownerId)
+        && hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+        && isCoachLink(ownerId, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)));
+    }
+
+    function isCoachForTeam(ownerId, teamId) {
+      return isSignedIn() && isValidId(ownerId)
+        && hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+        && isCoachTeamLink(ownerId, teamId, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)));
+    }
+
+    function isCoachForGameData(ownerId, gameData) {
+      return isSignedIn() && isValidId(ownerId)
+        && hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+        && isCoachGameLink(ownerId, gameData, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)));
+    }
+
+    function canReadWorkspace(ownerId) {
+      return isSignedIn() && (
+        (isBootstrappedAdmin() && ownerId == request.auth.uid)
+        || (
+          hasVerifiedEmail()
+          && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+          && canReadLink(ownerId, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)))
+        )
+      );
+    }
+
+    function canTrackGameStats(ownerId, gameData) {
+      return isSignedIn() && isValidId(ownerId) && (
+        (isBootstrappedAdmin() && ownerId == request.auth.uid)
+        || (
+          hasVerifiedEmail()
+          && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+          && canTrackLink(ownerId, gameData, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)))
+        )
+      );
+    }
+
+    function canModifyGame(oldGame, newGame) {
+      return isSignedIn() && isValidId(oldGame.ownerId) && (
+        (isBootstrappedAdmin() && oldGame.ownerId == request.auth.uid)
+        || (
+          hasVerifiedEmail()
+          && exists(/databases/$(database)/documents/playerLinks/$(request.auth.uid))
+          && canModifyGameLink(oldGame, newGame, get(/databases/$(database)/documents/playerLinks/$(request.auth.uid)))
+        )
+      );
     }
 
     match /users/{userId} {
@@ -76,11 +318,194 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /playerAccess/{accessId} {
+      function isValidPlayerAccess(data) {
+        return data.keys().hasAll(['coachId', 'coachName', 'playerId', 'playerName', 'email', 'status', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'coachId', 'coachName', 'playerId', 'playerName', 'email',
+            'role', 'teamIds', 'canTrackStats', 'status', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.coachId)
+          && data.coachName is string && data.coachName.size() >= 1 && data.coachName.size() <= 100
+          && data.playerId is string && data.playerId.size() <= 128
+          && data.playerName is string && data.playerName.size() <= 80
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 150 && data.email == data.email.lower()
+          && (!('role' in data) || data.role in ['admin', 'coach', 'player'])
+          && (!('teamIds' in data) || (
+            data.teamIds is list
+            && data.teamIds.size() <= 20
+            && (data.teamIds.size() == 0 || (data.teamIds[0] is string && data.teamIds[0].size() <= 128))
+          ))
+          && (!('canTrackStats' in data) || data.canTrackStats is bool)
+          && data.status in ['active', 'revoked']
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      function isAccessManager(ownerId, accessData) {
+        return accessData.coachId == ownerId && effectiveRole(accessData) in ['admin', 'coach'];
+      }
+
+      function coachGrantTeamCheck(data, coachTeams) {
+        return !('teamIds' in data) || data.teamIds.hasOnly(coachTeams);
+      }
+
+      function coachCanCreateGrantWithAccess(data, coachAccess) {
+        return isAccessCoach(data.coachId, coachAccess)
+          && effectiveRole(data) == 'player'
+          && coachGrantTeamCheck(data, effectiveTeamIds(coachAccess));
+      }
+
+      function coachCanUpdateGrantWithAccess(existingData, newData, coachTeams) {
+        return (
+          effectiveTeamIds(existingData).size() == 0
+          && coachGrantTeamCheck(newData, coachTeams)
+        ) || (
+          effectiveTeamIds(existingData).hasAny(coachTeams)
+          && (
+            effectiveTeamIds(newData) == effectiveTeamIds(existingData)
+            || effectiveTeamIds(newData).hasOnly(coachTeams)
+          )
+        );
+      }
+
+      function coachCanCreateGrant(data) {
+        return isValidId(data.coachId)
+          && hasActiveLink()
+          && coachCanCreateGrantWithAccess(data, linkAccess());
+      }
+
+      function coachCanUpdateGrant(existingData, newData) {
+        return isValidId(existingData.coachId)
+          && hasActiveLink()
+          && isAccessCoach(existingData.coachId, linkAccess())
+          && effectiveRole(existingData) == 'player'
+          && effectiveRole(newData) == 'player'
+          && coachCanUpdateGrantWithAccess(existingData, newData, effectiveTeamIds(linkAccess()));
+      }
+
+      function coachCanDeleteGrantWithAccess(existingData, coachAccess) {
+        return isAccessCoach(existingData.coachId, coachAccess)
+          && effectiveRole(existingData) == 'player'
+          && (
+            effectiveTeamIds(existingData).size() == 0
+            || effectiveTeamIds(existingData).hasAny(effectiveTeamIds(coachAccess))
+          );
+      }
+
+      function coachCanDeleteGrant(existingData) {
+        return isValidId(existingData.coachId)
+          && hasActiveLink()
+          && coachCanDeleteGrantWithAccess(existingData, linkAccess());
+      }
+
+      allow get: if isSignedIn() && isValidId(accessId)
+        && (
+          (hasVerifiedEmail() && resource.data.email == request.auth.token.email.lower())
+          || isWorkspaceAdmin(resource.data.coachId)
+          || isWorkspaceCoach(resource.data.coachId)
+        );
+      allow list: if isSignedIn()
+        && (
+          (hasVerifiedEmail() && resource.data.email == request.auth.token.email.lower())
+          || (isBootstrappedAdmin() && resource.data.coachId == request.auth.uid)
+          || (hasActiveLink() && isAccessManager(resource.data.coachId, linkAccess()))
+        );
+      allow create: if isSignedIn() && isValidId(accessId)
+        && isValidPlayerAccess(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isWorkspaceAdmin(request.resource.data.coachId)
+          || coachCanCreateGrant(request.resource.data)
+        );
+      allow update: if isSignedIn() && isValidId(accessId)
+        && isValidPlayerAccess(request.resource.data)
+        && request.resource.data.coachId == resource.data.coachId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'coachName', 'playerId', 'playerName', 'email', 'role', 'teamIds', 'canTrackStats', 'status', 'updatedAt'
+        ])
+        && (
+          isWorkspaceAdmin(resource.data.coachId)
+          || coachCanUpdateGrant(resource.data, request.resource.data)
+        );
+      allow delete: if isSignedIn() && isValidId(accessId)
+        && (
+          isWorkspaceAdmin(resource.data.coachId)
+          || coachCanDeleteGrant(resource.data)
+        );
+    }
+
+    match /playerLinks/{userId} {
+      function isValidPlayerLink(data) {
+        return data.keys().hasAll(['uid', 'email', 'coachId', 'coachName', 'playerId', 'accessId', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'uid', 'email', 'coachId', 'coachName', 'playerId', 'accessId',
+            'role', 'teamIds', 'canTrackStats', 'createdAt', 'updatedAt'
+          ])
+          && data.uid == request.auth.uid
+          && hasVerifiedEmail()
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+          && data.email == request.auth.token.email.lower()
+          && isValidId(data.coachId)
+          && data.coachName is string && data.coachName.size() >= 1 && data.coachName.size() <= 100
+          && data.playerId is string && data.playerId.size() <= 128
+          && isValidId(data.accessId)
+          && (!('role' in data) || data.role in ['admin', 'coach', 'player'])
+          && (!('teamIds' in data) || (
+            data.teamIds is list
+            && data.teamIds.size() <= 20
+            && (data.teamIds.size() == 0 || (data.teamIds[0] is string && data.teamIds[0].size() <= 128))
+          ))
+          && (!('canTrackStats' in data) || data.canTrackStats is bool)
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      function matchesActiveAccessDoc(data, accessData) {
+        return accessData.status == 'active'
+          && accessData.coachId == data.coachId
+          && accessData.playerId == data.playerId
+          && accessData.email == request.auth.token.email.lower()
+          && (!('role' in data) || data.role == effectiveRole(accessData))
+          && (!('teamIds' in data) || data.teamIds == effectiveTeamIds(accessData))
+          && (!('canTrackStats' in data) || data.canTrackStats == effectiveCanTrackStats(accessData));
+      }
+
+      function matchesActiveAccessGrant(data) {
+        return exists(/databases/$(database)/documents/playerAccess/$(data.accessId))
+          && matchesActiveAccessDoc(
+            data,
+            get(/databases/$(database)/documents/playerAccess/$(data.accessId)).data
+          );
+      }
+
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidPlayerLink(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && matchesActiveAccessGrant(request.resource.data);
+      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidPlayerLink(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'email', 'coachId', 'coachName', 'playerId', 'accessId', 'role', 'teamIds', 'canTrackStats', 'updatedAt'
+        ])
+        && matchesActiveAccessGrant(request.resource.data);
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
     match /players/{playerId} {
       function isValidPlayer(data) {
         return data.keys().hasAll(['ownerId', 'name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'createdAt', 'updatedAt'])
           && data.keys().hasOnly(['ownerId', 'name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'createdAt', 'updatedAt'])
-          && data.ownerId == request.auth.uid
+          && isValidId(data.ownerId)
           && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
           && data.jerseyNumber is string && data.jerseyNumber.size() <= 6
           && data.position in ['PG', 'SG', 'SF', 'PF', 'C', 'G', 'F', '']
@@ -91,27 +516,28 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(playerId) && resource.data.ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(playerId) && canReadWorkspace(resource.data.ownerId);
+      allow list: if isSignedIn() && canReadWorkspace(resource.data.ownerId);
       allow create: if isSignedIn() && isValidId(playerId)
         && isValidPlayer(request.resource.data)
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && (isWorkspaceAdmin(request.resource.data.ownerId) || isWorkspaceCoach(request.resource.data.ownerId));
       allow update: if isSignedIn() && isValidId(playerId)
-        && resource.data.ownerId == request.auth.uid
         && isValidPlayer(request.resource.data)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'updatedAt']);
-      allow delete: if isSignedIn() && isValidId(playerId) && resource.data.ownerId == request.auth.uid;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'jerseyNumber', 'position', 'heightCm', 'notes', 'isActive', 'updatedAt'])
+        && (isWorkspaceAdmin(resource.data.ownerId) || isWorkspaceCoach(resource.data.ownerId));
+      allow delete: if isSignedIn() && isValidId(playerId) && isWorkspaceAdmin(resource.data.ownerId);
     }
 
     match /teams/{teamId} {
       function isValidTeam(data) {
         return data.keys().hasAll(['ownerId', 'name', 'shortName', 'color', 'season', 'playerIds', 'createdAt', 'updatedAt'])
           && data.keys().hasOnly(['ownerId', 'name', 'shortName', 'color', 'season', 'playerIds', 'createdAt', 'updatedAt'])
-          && data.ownerId == request.auth.uid
+          && isValidId(data.ownerId)
           && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
           && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 8
           && data.color is string && data.color.size() == 7
@@ -121,27 +547,28 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(teamId) && resource.data.ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(teamId) && canReadWorkspace(resource.data.ownerId);
+      allow list: if isSignedIn() && canReadWorkspace(resource.data.ownerId);
       allow create: if isSignedIn() && isValidId(teamId)
         && isValidTeam(request.resource.data)
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && isWorkspaceAdmin(request.resource.data.ownerId);
       allow update: if isSignedIn() && isValidId(teamId)
-        && resource.data.ownerId == request.auth.uid
         && isValidTeam(request.resource.data)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'shortName', 'color', 'season', 'playerIds', 'updatedAt']);
-      allow delete: if isSignedIn() && isValidId(teamId) && resource.data.ownerId == request.auth.uid;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'shortName', 'color', 'season', 'playerIds', 'updatedAt'])
+        && (isWorkspaceAdmin(resource.data.ownerId) || isCoachForTeam(resource.data.ownerId, teamId));
+      allow delete: if isSignedIn() && isValidId(teamId) && isWorkspaceAdmin(resource.data.ownerId);
     }
 
     match /customStats/{statId} {
       function isValidCustomStat(data) {
         return data.keys().hasAll(['ownerId', 'code', 'label', 'category', 'color', 'includeInBoxScore', 'createdAt', 'updatedAt'])
           && data.keys().hasOnly(['ownerId', 'code', 'label', 'category', 'color', 'includeInBoxScore', 'createdAt', 'updatedAt'])
-          && data.ownerId == request.auth.uid
+          && isValidId(data.ownerId)
           && data.code is string && data.code.size() >= 1 && data.code.size() <= 12
           && data.label is string && data.label.size() >= 1 && data.label.size() <= 60
           && data.category in ['positive', 'negative', 'tactical']
@@ -151,27 +578,29 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(statId) && resource.data.ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(statId) && canReadWorkspace(resource.data.ownerId);
+      allow list: if isSignedIn() && canReadWorkspace(resource.data.ownerId);
       allow create: if isSignedIn() && isValidId(statId)
         && isValidCustomStat(request.resource.data)
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && (isWorkspaceAdmin(request.resource.data.ownerId) || isWorkspaceCoach(request.resource.data.ownerId));
       allow update: if isSignedIn() && isValidId(statId)
-        && resource.data.ownerId == request.auth.uid
         && isValidCustomStat(request.resource.data)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'label', 'category', 'color', 'includeInBoxScore', 'updatedAt']);
-      allow delete: if isSignedIn() && isValidId(statId) && resource.data.ownerId == request.auth.uid;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'label', 'category', 'color', 'includeInBoxScore', 'updatedAt'])
+        && (isWorkspaceAdmin(resource.data.ownerId) || isWorkspaceCoach(resource.data.ownerId));
+      allow delete: if isSignedIn() && isValidId(statId)
+        && (isWorkspaceAdmin(resource.data.ownerId) || isWorkspaceCoach(resource.data.ownerId));
     }
 
     match /shotClassifications/{classificationId} {
       function isValidShotClassification(data) {
         return data.keys().hasAll(['ownerId', 'group', 'label', 'color', 'sortOrder', 'createdAt', 'updatedAt'])
           && data.keys().hasOnly(['ownerId', 'group', 'label', 'color', 'sortOrder', 'createdAt', 'updatedAt'])
-          && data.ownerId == request.auth.uid
+          && isValidId(data.ownerId)
           && data.group is string && data.group.size() <= 40
           && data.label is string && data.label.size() >= 1 && data.label.size() <= 50
           && data.color is string && data.color.size() == 7
@@ -180,20 +609,22 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(classificationId) && resource.data.ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(classificationId) && canReadWorkspace(resource.data.ownerId);
+      allow list: if isSignedIn() && canReadWorkspace(resource.data.ownerId);
       allow create: if isSignedIn() && isValidId(classificationId)
         && isValidShotClassification(request.resource.data)
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && (isWorkspaceAdmin(request.resource.data.ownerId) || isWorkspaceCoach(request.resource.data.ownerId));
       allow update: if isSignedIn() && isValidId(classificationId)
-        && resource.data.ownerId == request.auth.uid
         && isValidShotClassification(request.resource.data)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['group', 'label', 'color', 'sortOrder', 'updatedAt']);
-      allow delete: if isSignedIn() && isValidId(classificationId) && resource.data.ownerId == request.auth.uid;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['group', 'label', 'color', 'sortOrder', 'updatedAt'])
+        && (isWorkspaceAdmin(resource.data.ownerId) || isWorkspaceCoach(resource.data.ownerId));
+      allow delete: if isSignedIn() && isValidId(classificationId)
+        && (isWorkspaceAdmin(resource.data.ownerId) || isWorkspaceCoach(resource.data.ownerId));
     }
 
     match /games/{gameId} {
@@ -257,10 +688,10 @@ service cloud.firestore {
             'ownerId', 'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
             'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
             'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-            'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+            'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
             'quarterEndMarkers', 'createdAt', 'updatedAt'
           ])
-          && data.ownerId == request.auth.uid
+          && isValidId(data.ownerId)
           && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
           && data.date is string && data.date.size() >= 1 && data.date.size() <= 20
           && data.competition is string && data.competition.size() <= 60
@@ -277,6 +708,7 @@ service cloud.firestore {
           && data.awayTrackingMode in ['players', 'team_only']
           && data.awayPlayerIds is list && data.awayPlayerIds.size() <= 30
           && data.notes is string && data.notes.size() <= 1000
+          && (!('completed' in data) || data.completed == null || data.completed is bool)
           && (!('manualBoxScore' in data) || data.manualBoxScore == null || data.manualBoxScore is bool)
           && (!('manualHomeBoxScore' in data) || data.manualHomeBoxScore == null || (
             data.manualHomeBoxScore is list
@@ -293,26 +725,63 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(gameId) && resource.data.ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      function isOpenGameData(gameData) {
+        return !('completed' in gameData && gameData.completed == true);
+      }
+
+      function canWriteSubGameItem(ownerId, gameData) {
+        return gameData.ownerId == ownerId
+          && isOpenGameData(gameData)
+          && canTrackGameStats(ownerId, gameData);
+      }
+
+      allow get: if isSignedIn() && isValidId(gameId) && canReadWorkspace(resource.data.ownerId);
+      allow list: if isSignedIn() && canReadWorkspace(resource.data.ownerId);
       allow create: if isSignedIn() && isValidId(gameId)
         && isValidGame(request.resource.data)
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+        && (
+          isWorkspaceAdmin(request.resource.data.ownerId)
+          || isCoachForGameData(request.resource.data.ownerId, request.resource.data)
+        );
       allow update: if isSignedIn() && isValidId(gameId)
-        && resource.data.ownerId == request.auth.uid
         && isValidGame(request.resource.data)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
-          'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
-          'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-          'notes', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
-          'quarterEndMarkers', 'updatedAt'
-        ]);
-      allow delete: if isSignedIn() && isValidId(gameId) && resource.data.ownerId == request.auth.uid;
+        && canModifyGame(resource.data, request.resource.data)
+        && (
+          (
+            !('completed' in resource.data && resource.data.completed == true)
+            && request.resource.data.diff(resource.data).addedKeys().hasOnly([
+              'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+              'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+              'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+              'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+              'quarterEndMarkers', 'updatedAt'
+            ])
+            && request.resource.data.diff(resource.data).changedKeys().hasOnly([
+              'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+              'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+              'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+              'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+              'quarterEndMarkers', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            ('completed' in resource.data && resource.data.completed == true)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed', 'updatedAt'])
+            && request.resource.data.completed == false
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(gameId)
+        && !('completed' in resource.data && resource.data.completed == true)
+        && (
+          isWorkspaceAdmin(resource.data.ownerId)
+          || isCoachForGameData(resource.data.ownerId, resource.data)
+        );
 
       match /events/{eventId} {
         function isValidGameEvent(data, parentGameId) {
@@ -326,7 +795,7 @@ service cloud.firestore {
               'playerId', 'isTeamStat', 'eventType', 'customStatId', 'customStatLabel',
               'shotX', 'shotY', 'linkedEventId', 'tags', 'shotClassifications', 'playOutcome', 'turnoverReason', 'note', 'createdAt', 'updatedAt'
             ])
-            && data.ownerId == request.auth.uid
+            && isValidId(data.ownerId)
             && data.gameId == parentGameId
             && data.timestampSec is number && data.timestampSec >= 0 && data.timestampSec <= 36000
             && data.quarter in ['Q1', 'Q2', 'Q3', 'Q4', 'OT1', 'OT2']
@@ -358,33 +827,40 @@ service cloud.firestore {
         }
 
         allow get: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canReadWorkspace(resource.data.ownerId)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == resource.data.ownerId;
         allow list: if isSignedIn() && isValidId(gameId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canReadWorkspace(resource.data.ownerId)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == resource.data.ownerId;
         allow create: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
           && isValidGameEvent(request.resource.data, gameId)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time
           && exists(/databases/$(database)/documents/games/$(gameId))
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canWriteSubGameItem(
+            request.resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          );
         allow update: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
-          && resource.data.ownerId == request.auth.uid
           && isValidGameEvent(request.resource.data, gameId)
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.gameId == resource.data.gameId
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.updatedAt == request.time
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid
+          && canWriteSubGameItem(
+            resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'teamSide', 'teamId', 'playerId', 'isTeamStat', 'eventType',
             'customStatId', 'customStatLabel', 'shotX', 'shotY', 'linkedEventId',
             'tags', 'shotClassifications', 'playOutcome', 'turnoverReason', 'note', 'timestampSec', 'quarter', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(gameId) && isValidId(eventId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canWriteSubGameItem(
+            resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          );
       }
 
       match /manualBoxEntries/{entryId} {
@@ -404,7 +880,7 @@ service cloud.firestore {
               'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd',
               'customCounts', 'createdAt', 'updatedAt'
             ])
-            && data.ownerId == request.auth.uid
+            && isValidId(data.ownerId)
             && data.gameId == parentGameId
             && data.side in ['home', 'away']
             && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100
@@ -436,33 +912,40 @@ service cloud.firestore {
         }
 
         allow get: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canReadWorkspace(resource.data.ownerId)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == resource.data.ownerId;
         allow list: if isSignedIn() && isValidId(gameId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canReadWorkspace(resource.data.ownerId)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == resource.data.ownerId;
         allow create: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
           && isValidManualBoxEntryDoc(request.resource.data, gameId)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time
           && exists(/databases/$(database)/documents/games/$(gameId))
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canWriteSubGameItem(
+            request.resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          );
         allow update: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
-          && resource.data.ownerId == request.auth.uid
           && isValidManualBoxEntryDoc(request.resource.data, gameId)
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.gameId == resource.data.gameId
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.updatedAt == request.time
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid
+          && canWriteSubGameItem(
+            resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'side', 'sortOrder', 'rowKey', 'playerId', 'displayName', 'jerseyNumber', 'position',
             'isTeamRow', 'minutesSec', 'plusMinus', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta',
             'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fd', 'customCounts', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canWriteSubGameItem(
+            resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          );
       }
 
       match /timelineOfficialStats/{entryId} {
@@ -475,7 +958,7 @@ service cloud.firestore {
               'ownerId', 'gameId', 'side', 'rowKey', 'playerId',
               'minutesSec', 'plusMinus', 'createdAt', 'updatedAt'
             ])
-            && data.ownerId == request.auth.uid
+            && isValidId(data.ownerId)
             && data.gameId == parentGameId
             && data.side in ['home', 'away']
             && data.rowKey is string && data.rowKey.size() >= 1 && data.rowKey.size() <= 128
@@ -487,31 +970,38 @@ service cloud.firestore {
         }
 
         allow get: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canReadWorkspace(resource.data.ownerId)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == resource.data.ownerId;
         allow list: if isSignedIn() && isValidId(gameId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canReadWorkspace(resource.data.ownerId)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == resource.data.ownerId;
         allow create: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
           && isValidTimelineOfficialStatDoc(request.resource.data, gameId)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time
           && exists(/databases/$(database)/documents/games/$(gameId))
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canWriteSubGameItem(
+            request.resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          );
         allow update: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
-          && resource.data.ownerId == request.auth.uid
           && isValidTimelineOfficialStatDoc(request.resource.data, gameId)
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.gameId == resource.data.gameId
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.updatedAt == request.time
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid
+          && canWriteSubGameItem(
+            resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'side', 'rowKey', 'playerId', 'minutesSec', 'plusMinus', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(gameId) && isValidId(entryId)
-          && resource.data.ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+          && canWriteSubGameItem(
+            resource.data.ownerId,
+            get(/databases/$(database)/documents/games/$(gameId)).data
+          );
       }
     }
   }

@@ -1,13 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, Edit3, Users, Shield, BarChart2, Check, Crosshair, Sparkles, Sliders } from 'lucide-react';
+import { Plus, Trash2, Edit3, Users, Shield, BarChart2, Check, Crosshair, Sparkles, Sliders, KeyRound, UserCheck, Lock, Unlock } from 'lucide-react';
 import type {
   CustomStat,
   CustomStatCategory,
   Player,
+  PlayerAccessGrant,
+  PlayerAccessStatus,
   PlayerPosition,
   ShotClassification,
   Team,
+  WorkspaceRole,
 } from '../types/basketball';
+import {
+  formatLoginIdentifierForDisplay,
+  isQuizLocalEmail,
+  normalizeQuizLoginIdentifier,
+} from '../lib/firebase';
 
 interface RosterManagerProps {
   players: Player[];
@@ -51,6 +59,22 @@ interface RosterManagerProps {
   }) => Promise<void>;
   onDeleteShotClassification: (id: string) => Promise<void>;
   onSeedDefaultShotClassifications: () => Promise<void>;
+  currentUserRole: WorkspaceRole;
+  assignedTeamIds: string[];
+  playerAccessList: PlayerAccessGrant[];
+  onSavePlayerAccess: (input: {
+    id?: string;
+    email: string;
+    playerId: string;
+    playerName: string;
+    role: WorkspaceRole;
+    teamIds: string[];
+    canTrackStats: boolean;
+    status?: PlayerAccessStatus;
+  }) => Promise<void>;
+  onTogglePlayerAccessStatus: (accessId: string, status: PlayerAccessStatus) => Promise<void>;
+  onTogglePlayerStatPermission: (accessId: string, canTrackStats: boolean) => Promise<void>;
+  onDeletePlayerAccess: (accessId: string) => Promise<void>;
   onOpenSettings?: () => void;
   onOpenPlayer?: (playerId: string) => void;
 }
@@ -71,10 +95,18 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
   onSaveShotClassification,
   onDeleteShotClassification,
   onSeedDefaultShotClassifications,
+  currentUserRole,
+  assignedTeamIds,
+  playerAccessList,
+  onSavePlayerAccess,
+  onTogglePlayerAccessStatus,
+  onTogglePlayerStatPermission,
+  onDeletePlayerAccess,
   onOpenSettings,
   onOpenPlayer,
 }) => {
-  const [subTab, setSubTab] = useState<'players' | 'teams' | 'custom_stats' | 'shot_class'>('players');
+  const isAdmin = currentUserRole === 'admin';
+  const [subTab, setSubTab] = useState<'players' | 'teams' | 'custom_stats' | 'shot_class' | 'access'>('players');
 
   // Player form state
   const [editingPlayerId, setEditingPlayerId] = useState<string | undefined>(undefined);
@@ -108,6 +140,19 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
   const [cColor, setCColor] = useState('#38bdf8');
   const [cSortOrder, setCSortOrder] = useState('100');
   const [seedingDefaults, setSeedingDefaults] = useState(false);
+
+  // User & Role Access form state
+  const [editingAccessId, setEditingAccessId] = useState<string | undefined>(undefined);
+  const [aEmail, setAEmail] = useState('');
+  const [aRole, setARole] = useState<WorkspaceRole>('player');
+  const [aTeamIds, setATeamIds] = useState<string[]>(() =>
+    !isAdmin && assignedTeamIds.length > 0 ? [assignedTeamIds[0]] : []
+  );
+  const [aPlayerId, setAPlayerId] = useState('');
+  const [aCanTrackStats, setACanTrackStats] = useState(false);
+  const [aStatus, setAStatus] = useState<PlayerAccessStatus>('active');
+  const [aError, setAError] = useState<string | null>(null);
+  const [aSaving, setASaving] = useState(false);
 
   const groupedClassifications = useMemo(() => {
     const map = new Map<string, ShotClassification[]>();
@@ -160,6 +205,17 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
     setEditingClassId(undefined);
     setCLabel('');
     setCSortOrder('100');
+  };
+
+  const resetAccessForm = () => {
+    setEditingAccessId(undefined);
+    setAEmail('');
+    setARole('player');
+    setATeamIds(!isAdmin && assignedTeamIds.length > 0 ? [assignedTeamIds[0]] : []);
+    setAPlayerId('');
+    setACanTrackStats(false);
+    setAStatus('active');
+    setAError(null);
   };
 
   const handlePlayerSubmit = async (e: React.FormEvent) => {
@@ -216,6 +272,44 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
       sortOrder: Number(cSortOrder) || 100,
     });
     resetClassForm();
+  };
+
+  const handleAccessSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAError(null);
+    const normalizedEmail = normalizeQuizLoginIdentifier(aEmail);
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setAError('Bitte gib einen gültigen Quiz-App Benutzernamen oder eine gültige E-Mail-Adresse ein.');
+      return;
+    }
+    const effectiveRole: WorkspaceRole = isAdmin ? aRole : 'player';
+    if (effectiveRole === 'coach' && aTeamIds.length === 0) {
+      setAError('Bitte weise dem Coach mindestens ein Team zu.');
+      return;
+    }
+    const scopedTeamIds = isAdmin
+      ? aTeamIds
+      : aTeamIds.filter((id) => assignedTeamIds.includes(id));
+
+    const linkedPlayer = players.find((p) => p.id === aPlayerId);
+    setASaving(true);
+    try {
+      await onSavePlayerAccess({
+        id: editingAccessId,
+        email: normalizedEmail,
+        playerId: linkedPlayer ? linkedPlayer.id : '',
+        playerName: linkedPlayer ? linkedPlayer.name : '',
+        role: effectiveRole,
+        teamIds: effectiveRole === 'admin' ? [] : scopedTeamIds,
+        canTrackStats: effectiveRole === 'player' ? aCanTrackStats : true,
+        status: aStatus,
+      });
+      resetAccessForm();
+    } catch (err) {
+      setAError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+    } finally {
+      setASaving(false);
+    }
   };
 
   return (
@@ -278,6 +372,18 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
           >
             <Crosshair className="w-3.5 h-3.5" />
             <span>Wurf-Klassifizierung ({shotClassifications.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('access')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              subTab === 'access'
+                ? 'bg-orange-500 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Benutzer &amp; Rollen ({playerAccessList.filter((a) => a.status === 'active').length})</span>
           </button>
           {onOpenSettings && (
             <button
@@ -493,14 +599,16 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeletePlayer(p.id)}
-                              className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
-                              title="Löschen"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => onDeletePlayer(p.id)}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                                title="Löschen"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );
@@ -516,6 +624,7 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
       {/* TEAMS TAB */}
       {subTab === 'teams' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {isAdmin || editingTeamId ? (
           <form
             onSubmit={handleTeamSubmit}
             className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3"
@@ -637,6 +746,16 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
               )}
             </div>
           </form>
+          ) : (
+            <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+              <h2 className="text-sm font-semibold font-display text-slate-100">
+                Team-Kader verwalten
+              </h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Neue Teams können nur von einem globalen Admin angelegt werden. Wähle rechts eines deiner zugewiesenen Teams, um den Kader anzupassen.
+              </p>
+            </div>
+          )}
 
           <div className="lg:col-span-7 space-y-3">
             {teams.length === 0 ? (
@@ -672,29 +791,33 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingTeamId(t.id);
-                            setTName(t.name);
-                            setTShort(t.shortName);
-                            setTColor(t.color);
-                            setTSeason(t.season);
-                            setTPlayerIds(t.playerIds);
-                          }}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-                          title="Team & Kader bearbeiten"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTeam(t.id)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
-                          title="Team löschen"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {(isAdmin || assignedTeamIds.includes(t.id)) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTeamId(t.id);
+                              setTName(t.name);
+                              setTShort(t.shortName);
+                              setTColor(t.color);
+                              setTSeason(t.season);
+                              setTPlayerIds(t.playerIds);
+                            }}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+                            title="Team & Kader bearbeiten"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTeam(t.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                            title="Team löschen"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1037,6 +1160,363 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* USER & ROLE ACCESS TAB */}
+      {subTab === 'access' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <form
+            onSubmit={handleAccessSubmit}
+            className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <UserCheck className="w-4 h-4 text-orange-400 shrink-0" />
+              <h2 className="text-sm font-semibold font-display text-slate-100">
+                {editingAccessId ? 'Zugang & Rolle bearbeiten' : 'Zugang freischalten (Quiz-App Login)'}
+              </h2>
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              CourtLens und die Quiz-App nutzen denselben Login. Hinterlege den Quiz-App Benutzernamen (oder eine E-Mail-Adresse), weise Rolle, Teams sowie optional ein Spielerprofil zu.
+            </p>
+
+            {aError && (
+              <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {aError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Quiz-App Benutzername oder E-Mail *
+              </label>
+              <input
+                type="text"
+                required
+                value={aEmail}
+                onChange={(e) => setAEmail(e.target.value)}
+                placeholder="z.B. lukas oder spieler@verein.de"
+                maxLength={150}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Bei Benutzernamen ohne @ wird automatisch @hoopiq.local ergänzt.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Rolle</label>
+              {isAdmin ? (
+                <select
+                  value={aRole}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as WorkspaceRole;
+                    setARole(nextRole);
+                    if (nextRole !== 'player') setACanTrackStats(true);
+                  }}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+                >
+                  <option value="player">Spieler (Statistiken einsehen)</option>
+                  <option value="coach">Coach (Team-Administrator)</option>
+                  <option value="admin">Admin (Global: Teams &amp; alle Rollen)</option>
+                </select>
+              ) : (
+                <div className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300">
+                  Spieler (Team-Mitglied)
+                </div>
+              )}
+            </div>
+
+            {(isAdmin ? aRole !== 'admin' : true) && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {aRole === 'coach'
+                    ? 'Zugewiesene Teams (Coach-Bereich) *'
+                    : 'Team-Zuordnung (optional)'}
+                </label>
+                <div className="max-h-36 overflow-y-auto bg-slate-950 border border-slate-800 rounded-lg p-2 space-y-1">
+                  {(isAdmin
+                    ? teams
+                    : teams.filter((t) => assignedTeamIds.includes(t.id))
+                  ).length === 0 ? (
+                    <div className="text-[11px] text-slate-500 px-1 py-1">
+                      Keine Teams verfügbar.
+                    </div>
+                  ) : (
+                    (isAdmin
+                      ? teams
+                      : teams.filter((t) => assignedTeamIds.includes(t.id))
+                    ).map((t) => {
+                      const checked = aTeamIds.includes(t.id);
+                      return (
+                        <label
+                          key={t.id}
+                          className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer hover:bg-slate-900 px-2 py-1 rounded"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setATeamIds((prev) =>
+                                prev.includes(t.id)
+                                  ? prev.filter((id) => id !== t.id)
+                                  : [...prev, t.id].slice(0, 20)
+                              )
+                            }
+                            className="rounded border-slate-700 bg-slate-900 text-orange-500 focus:ring-0"
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: t.color }}
+                          />
+                          <span className="truncate">{t.name}</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Persönliches Spielerprofil verknüpfen
+              </label>
+              <select
+                value={aPlayerId}
+                onChange={(e) => setAPlayerId(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
+              >
+                <option value="">Kein festes Spielerprofil</option>
+                {players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    #{p.jerseyNumber || '–'} {p.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[10px] text-slate-500 mt-1">
+                Öffnet auf der Spielerseite automatisch das persönliche Profil dieses Spielers.
+              </p>
+            </div>
+
+            {(isAdmin ? aRole === 'player' : true) && (
+              <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={aCanTrackStats}
+                  onChange={(e) => setACanTrackStats(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-700 bg-slate-900 text-orange-500 focus:ring-0"
+                />
+                <span>
+                  <span className="font-medium block">Tags &amp; Statistiken erfassen erlauben</span>
+                  <span className="text-[11px] text-slate-400">
+                    Ohne Haken hat der Spieler nur Lesezugriff auf alle Statistiken und Videos.
+                  </span>
+                </span>
+              </label>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={aSaving}
+                className="flex-1 py-2 px-3 rounded-lg bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  {aSaving
+                    ? 'Speichere...'
+                    : editingAccessId
+                    ? 'Zugang aktualisieren'
+                    : 'Zugang freischalten'}
+                </span>
+              </button>
+              {editingAccessId && (
+                <button
+                  type="button"
+                  onClick={resetAccessForm}
+                  className="py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                >
+                  Abbrechen
+                </button>
+              )}
+            </div>
+          </form>
+
+          <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] text-slate-400">
+                    <th className="py-2.5 px-3">Benutzer / E-Mail</th>
+                    <th className="py-2.5 px-3">Rolle</th>
+                    <th className="py-2.5 px-3">Teams</th>
+                    <th className="py-2.5 px-3">Spielerprofil</th>
+                    <th className="py-2.5 px-3">Stat-Recht</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3 text-right">Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {playerAccessList.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-xs text-slate-500">
+                        Noch keine weiteren Benutzer oder Spieler freigeschaltet.
+                      </td>
+                    </tr>
+                  ) : (
+                    playerAccessList.map((grant) => {
+                      const role: WorkspaceRole = grant.role || 'player';
+                      const grantTeams = (grant.teamIds || [])
+                        .map((tid) => teams.find((t) => t.id === tid))
+                        .filter((t): t is Team => Boolean(t));
+                      const linkedPlayer = grant.playerId
+                        ? players.find((p) => p.id === grant.playerId)
+                        : undefined;
+                      const coachCanEditGrant =
+                        isAdmin ||
+                        (role === 'player' &&
+                          ((grant.teamIds || []).length === 0 ||
+                            (grant.teamIds || []).some((tid) => assignedTeamIds.includes(tid))));
+
+                      return (
+                        <tr key={grant.id} className="hover:bg-slate-800/35 text-xs">
+                          <td className="py-2.5 px-3 font-mono text-slate-200">
+                            <div>{formatLoginIdentifierForDisplay(grant.email)}</div>
+                            {isQuizLocalEmail(grant.email) && (
+                              <div className="text-[10px] text-slate-500">Quiz-User</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${
+                                role === 'admin'
+                                  ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30'
+                                  : role === 'coach'
+                                  ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                                  : 'bg-slate-800 text-slate-300 border border-slate-700'
+                              }`}
+                            >
+                              {role === 'admin' ? 'Admin' : role === 'coach' ? 'Coach' : 'Spieler'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-400">
+                            {role === 'admin'
+                              ? 'Alle Teams'
+                              : grantTeams.length > 0
+                              ? grantTeams.map((t) => t.shortName).join(' · ')
+                              : '–'}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-300">
+                            {linkedPlayer ? (
+                              <span>
+                                <span className="font-mono text-orange-400 mr-1">
+                                  #{linkedPlayer.jerseyNumber || '–'}
+                                </span>
+                                {linkedPlayer.name}
+                              </span>
+                            ) : grant.playerName ? (
+                              grant.playerName
+                            ) : (
+                              <span className="text-slate-500">–</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {role !== 'player' ? (
+                              <span className="text-[11px] text-slate-400">Immer aktiv</span>
+                            ) : coachCanEditGrant ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onTogglePlayerStatPermission(grant.id, !grant.canTrackStats)
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                                  grant.canTrackStats
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                                }`}
+                                title="Stat- & Tag-Erfassung für diesen Spieler umschalten"
+                              >
+                                {grant.canTrackStats ? 'Erlaubt' : 'Nur Lesen'}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {grant.canTrackStats ? 'Erlaubt' : 'Nur Lesen'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${
+                                grant.status === 'active'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-rose-500/15 text-rose-300'
+                              }`}
+                            >
+                              {grant.status === 'active' ? 'Aktiv' : 'Gesperrt'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {coachCanEditGrant && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAccessId(grant.id);
+                                    setAEmail(formatLoginIdentifierForDisplay(grant.email));
+                                    setARole(role);
+                                    setATeamIds(grant.teamIds || []);
+                                    setAPlayerId(grant.playerId || '');
+                                    setACanTrackStats(Boolean(grant.canTrackStats));
+                                    setAStatus(grant.status);
+                                    setAError(null);
+                                  }}
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+                                  title="Bearbeiten"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onTogglePlayerAccessStatus(
+                                      grant.id,
+                                      grant.status === 'active' ? 'revoked' : 'active'
+                                    )
+                                  }
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-amber-300 hover:bg-slate-800"
+                                  title={
+                                    grant.status === 'active'
+                                      ? 'Zugang sperren'
+                                      : 'Zugang reaktivieren'
+                                  }
+                                >
+                                  {grant.status === 'active' ? (
+                                    <Lock className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Unlock className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeletePlayerAccess(grant.id)}
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                                  title="Zugang entfernen"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
