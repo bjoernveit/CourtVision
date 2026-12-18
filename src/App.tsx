@@ -102,6 +102,7 @@ import { RosterManager } from './components/RosterManager';
 import { SeasonAnalytics } from './components/SeasonAnalytics';
 import { PlayerProfilePage } from './components/PlayerProfilePage';
 import { SettingsPage } from './components/SettingsPage';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
 
 type NavView = 'games' | 'analyze' | 'roster' | 'analytics' | 'player' | 'settings';
 type AdminPreviewMode = 'admin' | 'coach' | 'player_stats' | 'player_readonly';
@@ -2179,6 +2180,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppShell />
+      <AppUpdateBanner />
     </ErrorBoundary>
   );
 }
