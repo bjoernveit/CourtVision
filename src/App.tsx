@@ -83,7 +83,6 @@ import type {
   Player,
   PlayerAccessGrant,
   PlayerAccessStatus,
-  PlayerPosition,
   PlayerWorkspaceLink,
   PlayOutcome,
   Quarter,
@@ -646,7 +645,12 @@ function AppShell() {
     gameId: string,
     completed: boolean
   ) => {
-    const savedVal = await updateGameCompleted(gameId, completed);
+    const currentGame = games.find((g) => g.id === gameId);
+    const savedVal = await updateGameCompleted(
+      gameId,
+      completed,
+      currentGame?.ownerId || workspaceOwnerId || undefined
+    );
     setGames((prev) =>
       prev.map((g) => (g.id === gameId ? { ...g, completed: savedVal } : g))
     );
@@ -723,13 +727,12 @@ function AppShell() {
     id?: string;
     name: string;
     jerseyNumber: string;
-    position: PlayerPosition;
     heightCm: number;
     notes: string;
     isActive: boolean;
   }) => {
     if (!workspaceOwnerId) return;
-    const saved = await savePlayer(workspaceOwnerId, input);
+    const saved = await savePlayer(workspaceOwnerId, { ...input, position: '' });
     setPlayers((prev) => {
       const exists = prev.some((p) => p.id === saved.id);
       const next = exists
@@ -971,6 +974,9 @@ function AppShell() {
       teamId?: string;
       playerId?: string;
       isTeamStat?: boolean;
+      eventType?: GameEvent['eventType'];
+      customStatId?: string;
+      customStatLabel?: string;
     }
   ) => {
     await updateGameEvent(gameId, eventId, updates);
@@ -1996,6 +2002,7 @@ function AppShell() {
             shotClassifications={shotClassifications}
             settings={settings}
             initialFocus={gameJumpTarget}
+            isAdmin={currentUserRole === 'admin'}
             isPlayerView={currentUserRole === 'player'}
             canManageGame={canManageGame(activeGame)}
             canTrackStats={canTrackGame(activeGame)}
@@ -2076,6 +2083,11 @@ function AppShell() {
             defaultPreRollSec={settings.defaultPreRollSec}
             tsaThresholds={settings.ptsPerTsaThresholds}
             tsaColors={settings.ptsPerTsaColors}
+            isAdmin={currentUserRole === 'admin'}
+            playTags={settings.playTags}
+            turnoverReasons={settings.turnoverReasons}
+            onUpdateEvent={handleUpdateEvent}
+            onDeleteEvent={handleDeleteEvent}
             onOpenGame={handleOpenGame}
             onOpenPlayer={(playerId, teamId) =>
               handleOpenPlayer(playerId, teamId, 'analytics')
@@ -2114,6 +2126,11 @@ function AppShell() {
                 : undefined
             }
             onOpenRoster={canManageRoster ? () => setView('roster') : undefined}
+            isAdmin={currentUserRole === 'admin'}
+            playTags={settings.playTags}
+            turnoverReasons={settings.turnoverReasons}
+            onUpdateEvent={handleUpdateEvent}
+            onDeleteEvent={handleDeleteEvent}
             onOpenGame={handleOpenGame}
           />
         )}

@@ -726,12 +726,18 @@ service cloud.firestore {
       }
 
       function isOpenGameData(gameData) {
-        return !('completed' in gameData && gameData.completed == true);
+        return !('completed' in gameData) || gameData.completed != true;
+      }
+
+      function isGameCompletionOpen(gId) {
+        return !exists(/databases/$(database)/documents/gameCompletions/$(gId))
+          || get(/databases/$(database)/documents/gameCompletions/$(gId)).data.completed != true;
       }
 
       function canWriteSubGameItem(ownerId, gameData) {
         return gameData.ownerId == ownerId
           && isOpenGameData(gameData)
+          && isGameCompletionOpen(gameId)
           && canTrackGameStats(ownerId, gameData);
       }
 
@@ -750,34 +756,32 @@ service cloud.firestore {
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && canModifyGame(resource.data, request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
+          'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
+          'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
+          'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
+          'quarterEndMarkers', 'updatedAt'
+        ])
         && (
-          (
-            !('completed' in resource.data && resource.data.completed == true)
-            && request.resource.data.diff(resource.data).addedKeys().hasOnly([
-              'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
-              'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
-              'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-              'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
-              'quarterEndMarkers', 'updatedAt'
-            ])
-            && request.resource.data.diff(resource.data).changedKeys().hasOnly([
-              'title', 'date', 'competition', 'youtubeUrl', 'youtubeVideoId',
-              'homeTeamId', 'homeTeamName', 'homeTeamColor', 'homeTrackingMode', 'homePlayerIds',
-              'awayTeamId', 'awayTeamName', 'awayTeamColor', 'awayTrackingMode', 'awayPlayerIds',
-              'notes', 'completed', 'manualBoxScore', 'manualHomeBoxScore', 'manualAwayBoxScore',
-              'quarterEndMarkers', 'updatedAt'
-            ])
+          isWorkspaceAdmin(resource.data.ownerId)
+          || (
+            isCoachForGameData(resource.data.ownerId, resource.data)
+            && isCoachForGameData(resource.data.ownerId, request.resource.data)
           )
-          ||
-          (
-            ('completed' in resource.data && resource.data.completed == true)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed', 'updatedAt'])
+        )
+        && (
+          !('completed' in resource.data)
+          || resource.data.completed != true
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed', 'updatedAt'])
+            && ('completed' in request.resource.data)
             && request.resource.data.completed == false
           )
         );
       allow delete: if isSignedIn() && isValidId(gameId)
-        && !('completed' in resource.data && resource.data.completed == true)
+        && (!('completed' in resource.data) || resource.data.completed != true)
+        && isGameCompletionOpen(gameId)
         && (
           isWorkspaceAdmin(resource.data.ownerId)
           || isCoachForGameData(resource.data.ownerId, resource.data)
@@ -1003,6 +1007,46 @@ service cloud.firestore {
             get(/databases/$(database)/documents/games/$(gameId)).data
           );
       }
+    }
+
+    match /gameCompletions/{gameId} {
+      function isValidGameCompletion(data, targetGameId) {
+        return data.keys().hasAll(['ownerId', 'gameId', 'completed', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['ownerId', 'gameId', 'completed', 'createdAt', 'updatedAt'])
+          && isValidId(data.ownerId)
+          && data.gameId == targetGameId
+          && data.completed is bool
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      function canManageGameCompletion(ownerId, targetGameId) {
+        return isWorkspaceAdmin(ownerId)
+          || (
+            exists(/databases/$(database)/documents/games/$(targetGameId))
+            && get(/databases/$(database)/documents/games/$(targetGameId)).data.ownerId == ownerId
+            && isCoachForGameData(ownerId, get(/databases/$(database)/documents/games/$(targetGameId)).data)
+          );
+      }
+
+      allow get: if isSignedIn() && isValidId(gameId) && canReadWorkspace(resource.data.ownerId);
+      allow list: if isSignedIn() && canReadWorkspace(resource.data.ownerId);
+      allow create: if isSignedIn() && isValidId(gameId)
+        && isValidGameCompletion(request.resource.data, gameId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/games/$(gameId))
+        && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.resource.data.ownerId
+        && canManageGameCompletion(request.resource.data.ownerId, gameId);
+      allow update: if isSignedIn() && isValidId(gameId)
+        && isValidGameCompletion(request.resource.data, gameId)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.gameId == resource.data.gameId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed', 'updatedAt'])
+        && canManageGameCompletion(resource.data.ownerId, gameId);
+      allow delete: if isSignedIn() && isValidId(gameId) && isWorkspaceAdmin(resource.data.ownerId);
     }
   }
 }

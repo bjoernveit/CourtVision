@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   query,
@@ -124,9 +125,34 @@ export async function fetchGames(uid: string): Promise<Game[]> {
   const path = 'games';
   try {
     const q = query(collection(db, path), where('ownerId', '==', uid), limit(100));
-    const snap = await getDocs(q);
+    const completionsQ = query(
+      collection(db, 'gameCompletions'),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const [snap, completionsSnap] = await Promise.all([
+      getDocs(q),
+      getDocs(completionsQ).catch(() => null),
+    ]);
+    const completionByGameId = new Map<string, boolean>();
+    if (completionsSnap) {
+      for (const d of completionsSnap.docs) {
+        const data = d.data() as { completed?: unknown };
+        if (typeof data.completed === 'boolean') {
+          completionByGameId.set(d.id, data.completed);
+        }
+      }
+    }
     return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Game, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<Game, 'id'>;
+        const overrideCompleted = completionByGameId.get(d.id);
+        return {
+          id: d.id,
+          ...data,
+          ...(overrideCompleted !== undefined ? { completed: overrideCompleted } : {}),
+        };
+      })
       .sort((a, b) => b.date.localeCompare(a.date));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
@@ -282,7 +308,7 @@ export async function savePlayer(
     id?: string;
     name: string;
     jerseyNumber: string;
-    position: PlayerPosition;
+    position?: PlayerPosition;
     heightCm: number;
     notes: string;
     isActive: boolean;
@@ -293,7 +319,7 @@ export async function savePlayer(
   const payload = {
     name: sanitizeString(input.name, LIMITS.PLAYER_NAME_MAX) || 'Spieler',
     jerseyNumber: sanitizeString(input.jerseyNumber, LIMITS.JERSEY_MAX),
-    position: input.position,
+    position: input.position ?? '',
     heightCm: Math.max(0, Math.min(260, Math.round(Number(input.heightCm) || 0))),
     notes: sanitizeString(input.notes, LIMITS.NOTES_MAX),
     isActive: Boolean(input.isActive),
@@ -573,13 +599,21 @@ export async function saveGame(
 
   try {
     if (input.id) {
+      const { completed: completedFlag, ...gameFields } = payload;
       await repairAndUpdateGameDoc(id, {
-        ...payload,
+        ...gameFields,
         updatedAt: serverTimestamp(),
       });
+      if (input.completed !== undefined) {
+        await writeGameCompletionDoc(id, Boolean(completedFlag), uid);
+      }
       const updatedSnap = await getDoc(doc(db, 'games', id));
       if (updatedSnap.exists()) {
-        return { id: updatedSnap.id, ...(updatedSnap.data() as Omit<Game, 'id'>) };
+        return {
+          id: updatedSnap.id,
+          ...(updatedSnap.data() as Omit<Game, 'id'>),
+          ...(input.completed !== undefined ? { completed: Boolean(completedFlag) } : {}),
+        };
       }
     } else {
       await setDoc(doc(db, 'games', id), {
@@ -974,8 +1008,14 @@ async function repairAndUpdateGameDoc(
     await updateDoc(doc(db, 'games', gameId), clean);
   } catch (err) {
     try {
-      const snap = await getDoc(doc(db, 'games', gameId));
-      if (snap.exists()) {
+      let snap: Awaited<ReturnType<typeof getDoc>> | null = null;
+      try {
+        snap = await getDocFromServer(doc(db, 'games', gameId));
+      } catch {
+        snap = await getDoc(doc(db, 'games', gameId));
+      }
+
+      if (snap && snap.exists()) {
         const existing = snap.data() as Record<string, unknown>;
         const repair: Record<string, unknown> = {};
         if (typeof existing.title !== 'string' || existing.title.length < 1) {
@@ -1103,41 +1143,11 @@ async function repairAndUpdateGameDoc(
         if (existing.completed === true && clean.completed !== false) {
           issues.push('Spiel ist bereits abgeschlossen (completed=true)');
         }
-        let accessDiag = '';
-        const currentUser = auth.currentUser;
-        if (currentUser?.uid) {
-          try {
-            const linkSnap = await getDoc(doc(db, 'playerLinks', currentUser.uid));
-            if (!linkSnap.exists()) {
-              accessDiag = `linkMissing(owner=${String(existing.ownerId)},uid=${currentUser.uid})`;
-            } else {
-              const ld = linkSnap.data() as Record<string, unknown>;
-              const accId = typeof ld.accessId === 'string' ? ld.accessId : '';
-              let accInfo = 'accessNotChecked';
-              if (accId) {
-                try {
-                  const accSnap = await getDoc(doc(db, 'playerAccess', accId));
-                  if (accSnap.exists()) {
-                    const ad = accSnap.data() as Record<string, unknown>;
-                    accInfo = `accRole=${String(ad.role ?? 'none')},accStatus=${String(ad.status)},accCoach=${String(ad.coachId)},accEmail=${String(ad.email)}`;
-                  } else {
-                    accInfo = 'accMissing';
-                  }
-                } catch (accErr) {
-                  accInfo = `accErr=${accErr instanceof Error ? accErr.message : String(accErr)}`;
-                }
-              }
-              accessDiag = `owner=${String(existing.ownerId)},linkCoach=${String(ld.coachId)},linkRole=${String(ld.role ?? 'none')},${accInfo}`;
-            }
-          } catch (linkErr) {
-            accessDiag = `linkErr=${linkErr instanceof Error ? linkErr.message : String(linkErr)}`;
-          }
-        }
+
         lastManualBoxRuleDiagnosis =
           issues.length > 0
-            ? `${issues.join('; ')}${accessDiag ? ` (${accessDiag})` : ''}`
-            : `Alle Standard-Checks ok (createdAtTs=${existing.createdAt instanceof Timestamp}, completed=${String(existing.completed)}, qMarkers=${JSON.stringify(merged.quarterEndMarkers ?? null)}, repair=${Object.keys(repair).join(',') || 'none'}${accessDiag ? `, ${accessDiag}` : ''})`;
-        console.error('Game update rule diagnosis:', lastManualBoxRuleDiagnosis);
+            ? issues.join('; ')
+            : `Alle Standard-Checks ok (createdAtTs=${existing.createdAt instanceof Timestamp}, completed=${String(existing.completed)}, qMarkers=${JSON.stringify(merged.quarterEndMarkers ?? null)}, repair=${Object.keys(repair).join(',') || 'none'})`;
       } else {
         lastManualBoxRuleDiagnosis = 'Spieldokument existiert nicht in Firestore.';
       }
@@ -1321,15 +1331,80 @@ export async function updateGameQuarterEndMarkers(
   return cleanMarkers;
 }
 
-export async function updateGameCompleted(
+async function writeGameCompletionDoc(
   gameId: string,
-  completed: boolean
+  completed: boolean,
+  explicitOwnerId?: string
 ): Promise<boolean> {
   const val = Boolean(completed);
-  await repairAndUpdateGameDoc(gameId, {
-    completed: val,
-    updatedAt: serverTimestamp(),
-  });
+  const compRef = doc(db, 'gameCompletions', gameId);
+  const path = `gameCompletions/${gameId}`;
+
+  let existingCompSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+  try {
+    existingCompSnap = await getDocFromServer(compRef);
+  } catch {
+    try {
+      existingCompSnap = await getDoc(compRef);
+    } catch {
+      existingCompSnap = null;
+    }
+  }
+
+  if (existingCompSnap && existingCompSnap.exists()) {
+    try {
+      await updateDoc(compRef, {
+        completed: val,
+        updatedAt: serverTimestamp(),
+      });
+      return val;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  }
+
+  let ownerId = sanitizeString(explicitOwnerId || '', 128);
+  if (!ownerId) {
+    try {
+      const gameSnap = await getDoc(doc(db, 'games', gameId));
+      const rawOwner = gameSnap.exists() ? gameSnap.data()?.ownerId : undefined;
+      if (typeof rawOwner === 'string') ownerId = rawOwner;
+    } catch {
+      // handled below if empty
+    }
+  }
+  if (!ownerId) {
+    ownerId = auth.currentUser?.uid || '';
+  }
+
+  try {
+    await setDoc(compRef, {
+      ownerId,
+      gameId,
+      completed: val,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return val;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateGameCompleted(
+  gameId: string,
+  completed: boolean,
+  ownerId?: string
+): Promise<boolean> {
+  const val = await writeGameCompletionDoc(gameId, completed, ownerId);
+  try {
+    await updateDoc(doc(db, 'games', gameId), {
+      completed: val,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Primary completion state is persisted in gameCompletions/{gameId}
+  }
   return val;
 }
 
@@ -1337,6 +1412,11 @@ export async function deleteGameDoc(gameId: string): Promise<void> {
   const path = `games/${gameId}`;
   try {
     await deleteDoc(doc(db, 'games', gameId));
+    try {
+      await deleteDoc(doc(db, 'gameCompletions', gameId));
+    } catch {
+      // Optional completion record cleanup
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -1683,6 +1763,9 @@ export async function updateGameEvent(
     teamId?: string;
     playerId?: string;
     isTeamStat?: boolean;
+    eventType?: EventType;
+    customStatId?: string;
+    customStatLabel?: string;
     tags?: string[];
     shotClassifications?: string[];
     playOutcome?: PlayOutcome;
@@ -1709,6 +1792,15 @@ export async function updateGameEvent(
   }
   if (updates.isTeamStat !== undefined) {
     clean.isTeamStat = Boolean(updates.isTeamStat);
+  }
+  if (updates.eventType !== undefined) {
+    clean.eventType = updates.eventType;
+  }
+  if (updates.customStatId !== undefined) {
+    clean.customStatId = sanitizeString(updates.customStatId, 128);
+  }
+  if (updates.customStatLabel !== undefined) {
+    clean.customStatLabel = sanitizeString(updates.customStatLabel, LIMITS.CUSTOM_STAT_LABEL_MAX);
   }
   if (updates.tags !== undefined) {
     clean.tags = updates.tags
@@ -1763,11 +1855,11 @@ export async function seedSampleWorkspace(uid: string): Promise<string> {
   const p5 = generateSafeId('plr');
 
   const samplePlayers: Omit<Player, 'createdAt' | 'updatedAt'>[] = [
-    { id: p1, ownerId: uid, name: 'Lukas Weber', jerseyNumber: '4', position: 'PG', heightCm: 188, notes: 'Playmaker, stark im Pick & Roll', isActive: true },
-    { id: p2, ownerId: uid, name: 'Jonas Richter', jerseyNumber: '11', position: 'SG', heightCm: 194, notes: 'Catch & Shoot Spezialist', isActive: true },
-    { id: p3, ownerId: uid, name: 'Maximilian Becker', jerseyNumber: '23', position: 'SF', heightCm: 199, notes: 'Two-Way Wing', isActive: true },
-    { id: p4, ownerId: uid, name: 'Tim Hoffmann', jerseyNumber: '15', position: 'PF', heightCm: 204, notes: 'Stretch Four, Offensiv-Rebound', isActive: true },
-    { id: p5, ownerId: uid, name: 'David Krause', jerseyNumber: '34', position: 'C', heightCm: 210, notes: 'Rim Protector & Roll Man', isActive: true },
+    { id: p1, ownerId: uid, name: 'Lukas Weber', jerseyNumber: '4', position: '', heightCm: 188, notes: 'Playmaker, stark im Pick & Roll', isActive: true },
+    { id: p2, ownerId: uid, name: 'Jonas Richter', jerseyNumber: '11', position: '', heightCm: 194, notes: 'Catch & Shoot Spezialist', isActive: true },
+    { id: p3, ownerId: uid, name: 'Maximilian Becker', jerseyNumber: '23', position: '', heightCm: 199, notes: 'Two-Way Wing', isActive: true },
+    { id: p4, ownerId: uid, name: 'Tim Hoffmann', jerseyNumber: '15', position: '', heightCm: 204, notes: 'Stretch Four, Offensiv-Rebound', isActive: true },
+    { id: p5, ownerId: uid, name: 'David Krause', jerseyNumber: '34', position: '', heightCm: 210, notes: 'Rim Protector & Roll Man', isActive: true },
   ];
 
   for (const p of samplePlayers) {

@@ -56,7 +56,7 @@ function createBlankPlayerEntry(player: Player): ManualBoxScoreEntry {
     playerId: player.id,
     displayName: player.name,
     jerseyNumber: player.jerseyNumber || '',
-    position: player.position || '',
+    position: '',
     isTeamRow: false,
     minutesSec: 0,
     plusMinus: 0,

@@ -13,7 +13,7 @@ interface ScoringProgressionChartProps {
   duration: number;
   activeEventId: string | null;
   hasVideo: boolean;
-  onSelectEvent: (ev: GameEvent) => void;
+  onSelectEvent?: (ev: GameEvent) => void;
 }
 
 interface ScorePoint {
@@ -62,24 +62,8 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
   onSelectEvent,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const hoverSeekTimerRef = useRef<number | null>(null);
   const [chartMode, setChartMode] = useState<'score' | 'diff'>('score');
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const [hoverAutoPlay, setHoverAutoPlay] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (!hasVideo && hoverAutoPlay) {
-      setHoverAutoPlay(false);
-    }
-  }, [hasVideo, hoverAutoPlay]);
-
-  useEffect(() => {
-    return () => {
-      if (hoverSeekTimerRef.current !== null) {
-        window.clearTimeout(hoverSeekTimerRef.current);
-      }
-    };
-  }, []);
 
   const filteredIds = useMemo(() => {
     const s = new Set<string>();
@@ -349,22 +333,7 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
     return out;
   }, [maxTime]);
 
-  const scheduleHoverSeek = (pt: ScorePoint) => {
-    if (hoverSeekTimerRef.current !== null) {
-      window.clearTimeout(hoverSeekTimerRef.current);
-      hoverSeekTimerRef.current = null;
-    }
-    if (!hoverAutoPlay || !hasVideo) return;
-    hoverSeekTimerRef.current = window.setTimeout(() => {
-      onSelectEvent(pt.event);
-    }, 280);
-  };
-
   const clearHover = () => {
-    if (hoverSeekTimerRef.current !== null) {
-      window.clearTimeout(hoverSeekTimerRef.current);
-      hoverSeekTimerRef.current = null;
-    }
     setHoveredIndex(null);
   };
 
@@ -394,7 +363,6 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
     if (bestIdx !== -1 && bestDist <= 72 * 72) {
       if (bestIdx !== hoveredIndex) {
         setHoveredIndex(bestIdx);
-        scheduleHoverSeek(points[bestIdx]);
       }
     } else if (hoveredIndex !== null) {
       clearHover();
@@ -402,13 +370,9 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
   };
 
   const handleClickPlot = () => {
-    if (hoveredIndex === null) return;
+    if (!onSelectEvent || hoveredIndex === null) return;
     const pt = points[hoveredIndex];
     if (!pt) return;
-    if (hoverSeekTimerRef.current !== null) {
-      window.clearTimeout(hoverSeekTimerRef.current);
-      hoverSeekTimerRef.current = null;
-    }
     onSelectEvent(pt.event);
   };
 
@@ -460,22 +424,6 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {hasVideo && (
-            <button
-              type="button"
-              onClick={() => setHoverAutoPlay((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                hoverAutoPlay
-                  ? 'bg-orange-500/15 border-orange-500/50 text-orange-300'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-              title="Bei Hover auf einen Punkt springt das Video automatisch zu diesem Clip"
-            >
-              <Film className="w-3.5 h-3.5" />
-              <span>Video bei Hover</span>
-            </button>
-          )}
-
           <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
             <button
               type="button"
@@ -759,7 +707,7 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
                 width={PLOT_W}
                 height={PLOT_H}
                 fill="transparent"
-                className="cursor-pointer"
+                className={hoveredPoint && onSelectEvent ? 'cursor-pointer' : 'cursor-default'}
                 onMouseMove={handleMouseMovePlot}
                 onClick={handleClickPlot}
               />
@@ -881,14 +829,16 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onSelectEvent(ev)}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <Play className="w-3.5 h-3.5 text-orange-400 fill-current" />
-                      <span>Clip abspielen</span>
-                    </button>
+                    {hasVideo && onSelectEvent && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectEvent(ev)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5 text-orange-400 fill-current" />
+                        <span>Clip öffnen</span>
+                      </button>
+                    )}
                   </>
                 );
               })()
@@ -897,9 +847,11 @@ export const ScoringProgressionChart: React.FC<ScoringProgressionChartProps> = R
                 <span>
                   Fahre mit der Maus über einen Punkt im Graphen, um den zugehörigen Clip inklusive Wurfposition, Spielzug und Spielstand anzuzeigen.
                 </span>
-                <span className="text-slate-500 whitespace-nowrap hidden sm:inline">
-                  Klick = Video-Sprung
-                </span>
+                {hasVideo && onSelectEvent && (
+                  <span className="text-slate-500 whitespace-nowrap hidden sm:inline">
+                    Klick = Clip-Popup
+                  </span>
+                )}
               </div>
             )}
           </div>

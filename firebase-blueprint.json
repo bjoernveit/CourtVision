@@ -700,6 +700,37 @@
         }
       },
       "required": ["uid", "email", "coachId", "coachName", "playerId", "accessId", "createdAt", "updatedAt"]
+    },
+    "GameCompletion": {
+      "title": "GameCompletion",
+      "description": "Dedicated completion status record for a game, isolating lock/reopen toggles from legacy game metadata updates.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "gameId", "completed", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -726,6 +757,10 @@
     "/games/{gameId}": {
       "schema": { "$ref": "#/entities/Game" },
       "description": "Recorded basketball games with YouTube video references."
+    },
+    "/gameCompletions/{gameId}": {
+      "schema": { "$ref": "#/entities/GameCompletion" },
+      "description": "Completion lock status records per game."
     },
     "/games/{gameId}/events/{eventId}": {
       "schema": { "$ref": "#/entities/GameEvent" },

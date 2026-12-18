@@ -155,11 +155,6 @@ export const TimelineOfficialStatsEditor: React.FC<
                           <span className="text-xs font-medium text-slate-100">
                             {r.displayName}
                           </span>
-                          {r.position && r.position !== '–' && (
-                            <span className="text-[11px] text-slate-500">
-                              {r.position}
-                            </span>
-                          )}
                         </div>
                       </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-semibold text-orange-400">

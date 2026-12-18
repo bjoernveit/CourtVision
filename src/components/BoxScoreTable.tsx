@@ -8,6 +8,7 @@ import {
   formatPtsPerTsa,
   formatTsa,
   getPtsPerTsaColor,
+  hasAnyBoxScoreStat,
   type AdvancedPctStats,
 } from '../lib/stats';
 import {
@@ -17,19 +18,37 @@ import {
   formatPlusMinus,
 } from '../lib/validation';
 
+export interface BoxScoreFilterOptions {
+  teamSide?: 'home' | 'away';
+  customStatId?: string;
+}
+
+export interface OpponentBoxScoreComparison {
+  teamName: string;
+  teamColor: string;
+  teamSide?: 'home' | 'away';
+  totals: BoxScoreRow;
+}
+
 interface BoxScoreTableProps {
   teamName: string;
   teamColor: string;
+  teamSide?: 'home' | 'away';
   trackingMode: 'players' | 'team_only';
   rows: BoxScoreRow[];
   totals: BoxScoreRow;
   opponentTotals?: BoxScoreRow;
+  opponentComparison?: OpponentBoxScoreComparison;
   customStats: CustomStat[];
   tsaThresholds?: [number, number, number];
   tsaColors?: [string, string, string, string];
   manualMode?: boolean;
   statMode?: 'standard' | 'advanced';
-  onFilterByPlayer?: (playerId: string | null, eventTypes?: EventType[]) => void;
+  onFilterByPlayer?: (
+    playerId: string | null,
+    eventTypes?: EventType[],
+    options?: BoxScoreFilterOptions
+  ) => void;
 }
 
 type SortDirection = 'asc' | 'desc';
@@ -57,13 +76,73 @@ function getPlusMinusTone(val: number | null | undefined, hasData: boolean): str
   return 'text-slate-300';
 }
 
+function formatSignedInt(val: number): string {
+  const rounded = Math.round(val);
+  if (rounded > 0) return `+${rounded}`;
+  return String(rounded);
+}
+
+function formatSignedPctDiff(
+  aMade: number,
+  aAtt: number,
+  bMade: number,
+  bAtt: number
+): { text: string; diff: number | null } {
+  if (aAtt === 0 || bAtt === 0) return { text: '–', diff: null };
+  const diff = Math.round((aMade / aAtt) * 100) - Math.round((bMade / bAtt) * 100);
+  return {
+    text: `${diff > 0 ? '+' : ''}${diff}%`,
+    diff,
+  };
+}
+
+function formatSignedDecimal(val: number, decimals: number): string {
+  const fixed = val.toFixed(decimals);
+  const num = Number(fixed);
+  if (num > 0) return `+${fixed}`;
+  if (num === 0) return (0).toFixed(decimals);
+  return fixed;
+}
+
+function getDiffPolarityClass(
+  diff: number | null,
+  polarity: 'positive' | 'negative' | 'neutral'
+): string {
+  if (diff === null || polarity === 'neutral') return 'text-slate-300';
+  if (Math.abs(diff) < 1e-6) return 'text-slate-400';
+  const isGood = polarity === 'positive' ? diff > 0 : diff < 0;
+  return isGood ? 'text-emerald-400' : 'text-rose-400';
+}
+
+const FG_ALL_TYPES: EventType[] = [
+  'shot_made_2',
+  'shot_miss_2',
+  'shot_made_3',
+  'shot_miss_3',
+];
+const FG2_TYPES: EventType[] = ['shot_made_2', 'shot_miss_2'];
+const FG3_TYPES: EventType[] = ['shot_made_3', 'shot_miss_3'];
+const FT_TYPES: EventType[] = ['ft_made', 'ft_miss'];
+const PTS_TYPES: EventType[] = ['shot_made_2', 'shot_made_3', 'ft_made'];
+const TSA_TYPES: EventType[] = [
+  'shot_made_2',
+  'shot_miss_2',
+  'shot_made_3',
+  'shot_miss_3',
+  'ft_made',
+  'ft_miss',
+];
+const USG_TYPES: EventType[] = [...TSA_TYPES, 'turnover'];
+
 export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
   teamName,
   teamColor,
+  teamSide,
   trackingMode,
   rows,
   totals,
   opponentTotals,
+  opponentComparison,
   customStats,
   tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
   tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
@@ -105,6 +184,14 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
   const totalAdvanced = useMemo(
     () => computeTeamAdvancedStats(totals, opponentTotals),
     [totals, opponentTotals]
+  );
+
+  const oppComparisonAdvanced = useMemo(
+    () =>
+      opponentComparison
+        ? computeTeamAdvancedStats(opponentComparison.totals, totals)
+        : null,
+    [opponentComparison, totals]
   );
 
   const sortedRows = useMemo(() => {
@@ -207,6 +294,14 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
     return [...sortedPlayers, ...teamRows];
   }, [rows, sortState, advancedByKey]);
 
+  const hideDuplicateTeamOnlyRow =
+    trackingMode === 'team_only' &&
+    !hasPlayerRows &&
+    sortedRows.length === 1 &&
+    sortedRows[0].isTeamRow;
+
+  const displayRows = hideDuplicateTeamOnlyRow ? [] : sortedRows;
+
   const renderSortHeader = (
     key: string,
     label: string,
@@ -245,49 +340,118 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
     );
   };
 
-  const renderRow = (row: BoxScoreRow, isTotal = false) => {
-    const filterTarget = row.isTeamRow ? '__team__' : row.playerId;
-    const adv = isTotal
-      ? totalAdvanced
-      : advancedByKey.get(row.rowKey) ?? computePlayerAdvancedStats(row, totals, opponentTotals);
+  const renderStatButton = (
+    enabled: boolean,
+    onClick: () => void,
+    content: React.ReactNode,
+    className = ''
+  ) => {
+    if (!enabled || !onFilterByPlayer) {
+      return <span className={className}>{content}</span>;
+    }
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer ${className}`}
+      >
+        {content}
+      </button>
+    );
+  };
 
-    const hasPlayerPlusMinus = !isTotal && !row.isTeamRow && (row.minutesSec > 0 || row.plusMinus !== 0);
+  const renderRow = (
+    row: BoxScoreRow,
+    opts: {
+      variant: 'normal' | 'total' | 'opponentTotal';
+      rowSide?: 'home' | 'away';
+      dotColor?: string;
+      labelOverride?: string;
+      advOverride?: AdvancedPctStats;
+    }
+  ) => {
+    const isTotal = opts.variant !== 'normal';
+    const isOpponentTotal = opts.variant === 'opponentTotal';
+    const filterTarget: string | null = isTotal
+      ? null
+      : row.isTeamRow
+      ? '__team__'
+      : row.playerId;
+    const effectiveSide = opts.rowSide ?? teamSide;
+    const canFilter = Boolean(onFilterByPlayer) && (isTotal || Boolean(filterTarget));
+    const triggerFilter = (eventTypes?: EventType[], customStatId?: string) => {
+      if (!canFilter || !onFilterByPlayer) return;
+      onFilterByPlayer(filterTarget, eventTypes, {
+        teamSide: effectiveSide,
+        customStatId,
+      });
+    };
+
+    const adv =
+      opts.advOverride ??
+      (isTotal
+        ? totalAdvanced
+        : advancedByKey.get(row.rowKey) ?? computePlayerAdvancedStats(row, totals, opponentTotals));
+
+    const hasPlayerPlusMinus =
+      !isTotal && !row.isTeamRow && (row.minutesSec > 0 || row.plusMinus !== 0);
     const rowPlusMinusDisplay = formatPlusMinus(row.plusMinus, hasPlayerPlusMinus);
     const rowPlusMinusTone = getPlusMinusTone(row.plusMinus, hasPlayerPlusMinus);
+    const hasAnyRowAction =
+      hasAnyBoxScoreStat(row) || Object.values(row.customCounts).some((c) => c > 0);
 
     return (
       <tr
-        key={row.rowKey}
+        key={isOpponentTotal ? `opp_${row.rowKey}` : row.rowKey}
         className={`border-b border-slate-800/70 transition-colors ${
-          isTotal
+          isOpponentTotal
+            ? 'bg-slate-950/60 font-semibold text-slate-200'
+            : isTotal
             ? 'bg-slate-950/80 font-semibold text-slate-100'
             : 'hover:bg-slate-800/40 text-slate-200'
         }`}
       >
-        <td className="py-2 px-3 sticky left-0 bg-slate-900 whitespace-nowrap">
+        <td
+          className={`py-2 px-3 sticky left-0 whitespace-nowrap ${
+            isOpponentTotal
+              ? 'bg-slate-950'
+              : isTotal
+              ? 'bg-slate-950'
+              : 'bg-slate-900'
+          }`}
+        >
           <button
             type="button"
-            disabled={isTotal || !onFilterByPlayer}
-            onClick={() => filterTarget && onFilterByPlayer?.(filterTarget)}
+            disabled={!canFilter || (isTotal && !hasAnyRowAction)}
+            onClick={() => triggerFilter()}
             className={`text-left inline-flex items-center gap-2 ${
-              !isTotal && onFilterByPlayer ? 'hover:text-orange-400 cursor-pointer' : ''
+              canFilter && (!isTotal || hasAnyRowAction)
+                ? 'hover:text-orange-400 cursor-pointer'
+                : ''
             }`}
           >
+            {opts.dotColor && (
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: opts.dotColor }}
+              />
+            )}
             {!isTotal && (
               <span className="font-mono tabular-nums text-xs text-slate-400 w-6">
                 {row.jerseyNumber ? `#${row.jerseyNumber}` : 'TM'}
               </span>
             )}
-            <span className="text-xs font-medium">{row.displayName}</span>
-            {!isTotal && row.position && (
-              <span className="text-[11px] text-slate-500">{row.position}</span>
-            )}
+            <span className="text-xs font-medium">{opts.labelOverride || row.displayName}</span>
           </button>
         </td>
         {statMode === 'advanced' ? (
           <>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300">
-              {formatTsa(row.tsa)}
+              {renderStatButton(
+                canFilter && row.tsa > 0,
+                () => triggerFilter(TSA_TYPES),
+                formatTsa(row.tsa)
+              )}
             </td>
             <td
               className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-semibold text-slate-500"
@@ -297,101 +461,84 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
                   : undefined
               }
             >
-              {formatPtsPerTsa(row.ptsPerTsa)}
+              {renderStatButton(
+                canFilter && row.tsa > 0,
+                () => triggerFilter(TSA_TYPES),
+                formatPtsPerTsa(row.ptsPerTsa)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300">
-              {formatAdvancedPct(adv.threePAr)}
+              {renderStatButton(
+                canFilter && row.fga > 0,
+                () => triggerFilter(row.fg3a > 0 ? FG3_TYPES : FG_ALL_TYPES),
+                formatAdvancedPct(adv.threePAr)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-sky-300">
-              {formatAdvancedPct(adv.astPct)}
+              {renderStatButton(
+                canFilter && row.ast > 0,
+                () => triggerFilter(['assist']),
+                formatAdvancedPct(adv.astPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-amber-300">
-              {formatAdvancedPct(adv.orbPct)}
+              {renderStatButton(
+                canFilter && row.oreb > 0,
+                () => triggerFilter(['rebound_off']),
+                formatAdvancedPct(adv.orbPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-blue-300">
-              {formatAdvancedPct(adv.drbPct)}
+              {renderStatButton(
+                canFilter && row.dreb > 0,
+                () => triggerFilter(['rebound_def']),
+                formatAdvancedPct(adv.drbPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-medium text-slate-200">
-              {formatAdvancedPct(adv.rebPct)}
+              {renderStatButton(
+                canFilter && row.reb > 0,
+                () => triggerFilter(['rebound_off', 'rebound_def']),
+                formatAdvancedPct(adv.rebPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-violet-300">
-              {formatAdvancedPct(adv.blkPct)}
+              {renderStatButton(
+                canFilter && row.blk > 0,
+                () => triggerFilter(['block']),
+                formatAdvancedPct(adv.blkPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-cyan-300">
-              {formatAdvancedPct(adv.stlPct)}
+              {renderStatButton(
+                canFilter && row.stl > 0,
+                () => triggerFilter(['steal']),
+                formatAdvancedPct(adv.stlPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-rose-300">
-              {formatAdvancedPct(adv.tovPct)}
+              {renderStatButton(
+                canFilter && row.tov > 0,
+                () => triggerFilter(['turnover']),
+                formatAdvancedPct(adv.tovPct)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-semibold text-emerald-300">
-              {formatAdvancedPct(adv.usgPct)}
+              {renderStatButton(
+                canFilter && (row.fga > 0 || row.fta > 0 || row.tov > 0),
+                () => triggerFilter(USG_TYPES),
+                formatAdvancedPct(adv.usgPct)
+              )}
             </td>
           </>
         ) : (
           <>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-semibold text-orange-400">
-              {row.pts}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
-              <button
-                type="button"
-                disabled={isTotal || row.fga === 0 || !onFilterByPlayer}
-                onClick={() =>
-                  filterTarget &&
-                  onFilterByPlayer?.(filterTarget, [
-                    'shot_made_2',
-                    'shot_miss_2',
-                    'shot_made_3',
-                    'shot_miss_3',
-                  ])
-                }
-                className={!isTotal && row.fga > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.fgm}-{row.fga}
-              </button>
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              {formatPct(row.fgm, row.fga)}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
-              <button
-                type="button"
-                disabled={isTotal || row.fg2a === 0 || !onFilterByPlayer}
-                onClick={() =>
-                  filterTarget &&
-                  onFilterByPlayer?.(filterTarget, ['shot_made_2', 'shot_miss_2'])
-                }
-                className={!isTotal && row.fg2a > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.fg2m}-{row.fg2a}
-              </button>
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              {formatPct(row.fg2m, row.fg2a)}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
-              <button
-                type="button"
-                disabled={isTotal || row.fg3a === 0 || !onFilterByPlayer}
-                onClick={() =>
-                  filterTarget && onFilterByPlayer?.(filterTarget, ['shot_made_3', 'shot_miss_3'])
-                }
-                className={!isTotal && row.fg3a > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.fg3m}-{row.fg3a}
-              </button>
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              {formatPct(row.fg3m, row.fg3a)}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
-              {row.ftm}-{row.fta}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              {formatPct(row.ftm, row.fta)}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300">
-              {formatTsa(row.tsa)}
+              {renderStatButton(
+                canFilter && row.pts > 0,
+                () => triggerFilter(PTS_TYPES),
+                row.pts
+              )}
             </td>
             <td
               className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-semibold text-slate-500"
@@ -401,83 +548,170 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
                   : undefined
               }
             >
-              {formatPtsPerTsa(row.ptsPerTsa)}
+              {renderStatButton(
+                canFilter && row.tsa > 0,
+                () => triggerFilter(TSA_TYPES),
+                formatPtsPerTsa(row.ptsPerTsa)
+              )}
             </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              {row.oreb}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              {row.dreb}
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-medium">
-              <button
-                type="button"
-                disabled={isTotal || row.reb === 0 || !onFilterByPlayer}
-                onClick={() =>
-                  filterTarget &&
-                  onFilterByPlayer?.(filterTarget, ['rebound_off', 'rebound_def'])
-                }
-                className={!isTotal && row.reb > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.reb}
-              </button>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300">
+              {renderStatButton(
+                canFilter && row.tsa > 0,
+                () => triggerFilter(TSA_TYPES),
+                formatTsa(row.tsa)
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
-              <button
-                type="button"
-                disabled={isTotal || row.ast === 0 || !onFilterByPlayer}
-                onClick={() => filterTarget && onFilterByPlayer?.(filterTarget, ['assist'])}
-                className={!isTotal && row.ast > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.ast}
-              </button>
-            </td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">{row.stl}</td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">{row.blk}</td>
-            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-rose-300">
-              {row.tov}
+              {renderStatButton(
+                canFilter && row.fga > 0,
+                () => triggerFilter(FG_ALL_TYPES),
+                `${row.fgm}-${row.fga}`
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
-              <button
-                type="button"
-                disabled={isTotal || row.pf === 0 || !onFilterByPlayer}
-                onClick={() =>
-                  filterTarget && onFilterByPlayer?.(filterTarget, ['foul', 'foul_offensive'])
-                }
-                className={!isTotal && row.pf > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.pf}
-              </button>
+              {renderStatButton(
+                canFilter && row.fga > 0,
+                () => triggerFilter(FG_ALL_TYPES),
+                formatPct(row.fgm, row.fga)
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              {renderStatButton(
+                canFilter && row.fg2a > 0,
+                () => triggerFilter(FG2_TYPES),
+                `${row.fg2m}-${row.fg2a}`
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {renderStatButton(
+                canFilter && row.fg2a > 0,
+                () => triggerFilter(FG2_TYPES),
+                formatPct(row.fg2m, row.fg2a)
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              {renderStatButton(
+                canFilter && row.fg3a > 0,
+                () => triggerFilter(FG3_TYPES),
+                `${row.fg3m}-${row.fg3a}`
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {renderStatButton(
+                canFilter && row.fg3a > 0,
+                () => triggerFilter(FG3_TYPES),
+                formatPct(row.fg3m, row.fg3a)
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              {renderStatButton(
+                canFilter && row.fta > 0,
+                () => triggerFilter(FT_TYPES),
+                `${row.ftm}-${row.fta}`
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {renderStatButton(
+                canFilter && row.fta > 0,
+                () => triggerFilter(FT_TYPES),
+                formatPct(row.ftm, row.fta)
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {renderStatButton(
+                canFilter && row.oreb > 0,
+                () => triggerFilter(['rebound_off']),
+                row.oreb
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {renderStatButton(
+                canFilter && row.dreb > 0,
+                () => triggerFilter(['rebound_def']),
+                row.dreb
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-medium">
+              {renderStatButton(
+                canFilter && row.reb > 0,
+                () => triggerFilter(['rebound_off', 'rebound_def']),
+                row.reb
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              {renderStatButton(
+                canFilter && row.ast > 0,
+                () => triggerFilter(['assist']),
+                row.ast
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              {renderStatButton(
+                canFilter && row.stl > 0,
+                () => triggerFilter(['steal']),
+                row.stl
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs">
+              {renderStatButton(
+                canFilter && row.blk > 0,
+                () => triggerFilter(['block']),
+                row.blk
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-rose-300">
+              {renderStatButton(
+                canFilter && row.tov > 0,
+                () => triggerFilter(['turnover']),
+                row.tov
+              )}
+            </td>
+            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-400">
+              {renderStatButton(
+                canFilter && row.pf > 0,
+                () => triggerFilter(['foul', 'foul_offensive']),
+                row.pf
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-emerald-300">
-              <button
-                type="button"
-                disabled={isTotal || row.fd === 0 || !onFilterByPlayer}
-                onClick={() =>
-                  filterTarget && onFilterByPlayer?.(filterTarget, ['foul_drawn'])
-                }
-                className={!isTotal && row.fd > 0 ? 'hover:text-orange-400 underline-offset-2 hover:underline' : ''}
-              >
-                {row.fd}
-              </button>
+              {renderStatButton(
+                canFilter && row.fd > 0,
+                () => triggerFilter(['foul_drawn']),
+                row.fd
+              )}
             </td>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs font-medium text-emerald-400">
-              {row.pir}
+              {renderStatButton(
+                canFilter && hasAnyRowAction,
+                () => triggerFilter(),
+                row.pir
+              )}
             </td>
-            {visibleCustomStats.map((cs) => (
-              <td
-                key={cs.id}
-                className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300"
-              >
-                {row.customCounts[cs.id] || 0}
-              </td>
-            ))}
+            {visibleCustomStats.map((cs) => {
+              const count = row.customCounts[cs.id] || 0;
+              return (
+                <td
+                  key={cs.id}
+                  className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300"
+                >
+                  {renderStatButton(
+                    canFilter && count > 0,
+                    () => triggerFilter(['custom_stat'], cs.id),
+                    count
+                  )}
+                </td>
+              );
+            })}
           </>
         )}
         {hasPlayerRows && (
           <>
             <td className="py-2 px-2.5 text-right font-mono tabular-nums text-xs text-slate-300">
-              {!isTotal && row.isTeamRow ? '–' : formatMinutesSec(row.minutesSec)}
+              {!isTotal && row.isTeamRow
+                ? '–'
+                : isOpponentTotal
+                ? '–'
+                : formatMinutesSec(row.minutesSec)}
             </td>
             <td
               className={`py-2 px-2.5 text-right font-mono tabular-nums text-xs font-medium ${
@@ -492,30 +726,308 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
     );
   };
 
+  const renderDiffRow = (primary: BoxScoreRow, opponent: BoxScoreRow) => {
+    const ptsDiff = primary.pts - opponent.pts;
+    const tsaDiff = primary.tsa - opponent.tsa;
+    const ptsPerTsaDiff =
+      primary.ptsPerTsa !== null && opponent.ptsPerTsa !== null
+        ? primary.ptsPerTsa - opponent.ptsPerTsa
+        : null;
+    const fgmDiff = primary.fgm - opponent.fgm;
+    const fgaDiff = primary.fga - opponent.fga;
+    const fgPct = formatSignedPctDiff(primary.fgm, primary.fga, opponent.fgm, opponent.fga);
+    const fg2mDiff = primary.fg2m - opponent.fg2m;
+    const fg2aDiff = primary.fg2a - opponent.fg2a;
+    const fg2Pct = formatSignedPctDiff(primary.fg2m, primary.fg2a, opponent.fg2m, opponent.fg2a);
+    const fg3mDiff = primary.fg3m - opponent.fg3m;
+    const fg3aDiff = primary.fg3a - opponent.fg3a;
+    const fg3Pct = formatSignedPctDiff(primary.fg3m, primary.fg3a, opponent.fg3m, opponent.fg3a);
+    const ftmDiff = primary.ftm - opponent.ftm;
+    const ftaDiff = primary.fta - opponent.fta;
+    const ftPct = formatSignedPctDiff(primary.ftm, primary.fta, opponent.ftm, opponent.fta);
+    const orebDiff = primary.oreb - opponent.oreb;
+    const drebDiff = primary.dreb - opponent.dreb;
+    const rebDiff = primary.reb - opponent.reb;
+    const astDiff = primary.ast - opponent.ast;
+    const stlDiff = primary.stl - opponent.stl;
+    const blkDiff = primary.blk - opponent.blk;
+    const tovDiff = primary.tov - opponent.tov;
+    const pfDiff = primary.pf - opponent.pf;
+    const fdDiff = primary.fd - opponent.fd;
+    const pirDiff = primary.pir - opponent.pir;
+
+    const advDiff = (a: number | null, b: number | null) =>
+      a !== null && b !== null ? a - b : null;
+
+    const threePArDiff = advDiff(totalAdvanced.threePAr, oppComparisonAdvanced?.threePAr ?? null);
+    const astPctDiff = advDiff(totalAdvanced.astPct, oppComparisonAdvanced?.astPct ?? null);
+    const orbPctDiff = advDiff(totalAdvanced.orbPct, oppComparisonAdvanced?.orbPct ?? null);
+    const drbPctDiff = advDiff(totalAdvanced.drbPct, oppComparisonAdvanced?.drbPct ?? null);
+    const rebPctDiff = advDiff(totalAdvanced.rebPct, oppComparisonAdvanced?.rebPct ?? null);
+    const blkPctDiff = advDiff(totalAdvanced.blkPct, oppComparisonAdvanced?.blkPct ?? null);
+    const stlPctDiff = advDiff(totalAdvanced.stlPct, oppComparisonAdvanced?.stlPct ?? null);
+    const tovPctDiff = advDiff(totalAdvanced.tovPct, oppComparisonAdvanced?.tovPct ?? null);
+    const usgPctDiff = advDiff(totalAdvanced.usgPct, oppComparisonAdvanced?.usgPct ?? null);
+
+    return (
+      <tr
+        key={`diff_${primary.rowKey}`}
+        className="bg-slate-950/90 border-t border-slate-700/80 text-xs font-mono tabular-nums"
+      >
+        <td className="py-2 px-3 sticky left-0 bg-slate-950 font-sans text-[11px] font-semibold text-slate-300 whitespace-nowrap">
+          Differenz ({teamName})
+        </td>
+        {statMode === 'advanced' ? (
+          <>
+            <td className="py-2 px-2.5 text-right text-slate-300">
+              {formatSignedDecimal(tsaDiff, 1)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-semibold ${getDiffPolarityClass(
+                ptsPerTsaDiff,
+                'positive'
+              )}`}
+            >
+              {ptsPerTsaDiff !== null ? formatSignedDecimal(ptsPerTsaDiff, 2) : '–'}
+            </td>
+            <td className="py-2 px-2.5 text-right text-slate-300">
+              {threePArDiff !== null ? `${formatSignedDecimal(threePArDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right ${getDiffPolarityClass(astPctDiff, 'positive')}`}
+            >
+              {astPctDiff !== null ? `${formatSignedDecimal(astPctDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right ${getDiffPolarityClass(orbPctDiff, 'positive')}`}
+            >
+              {orbPctDiff !== null ? `${formatSignedDecimal(orbPctDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right ${getDiffPolarityClass(drbPctDiff, 'positive')}`}
+            >
+              {drbPctDiff !== null ? `${formatSignedDecimal(drbPctDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                rebPctDiff,
+                'positive'
+              )}`}
+            >
+              {rebPctDiff !== null ? `${formatSignedDecimal(rebPctDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right ${getDiffPolarityClass(blkPctDiff, 'positive')}`}
+            >
+              {blkPctDiff !== null ? `${formatSignedDecimal(blkPctDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right ${getDiffPolarityClass(stlPctDiff, 'positive')}`}
+            >
+              {stlPctDiff !== null ? `${formatSignedDecimal(stlPctDiff, 1)}%` : '–'}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right ${getDiffPolarityClass(tovPctDiff, 'negative')}`}
+            >
+              {tovPctDiff !== null ? `${formatSignedDecimal(tovPctDiff, 1)}%` : '–'}
+            </td>
+            <td className="py-2 px-2.5 text-right text-slate-400">
+              {usgPctDiff !== null ? `${formatSignedDecimal(usgPctDiff, 1)}%` : '–'}
+            </td>
+          </>
+        ) : (
+          <>
+            <td
+              className={`py-2 px-2.5 text-right font-semibold ${getDiffPolarityClass(
+                ptsDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(ptsDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-semibold ${getDiffPolarityClass(
+                ptsPerTsaDiff,
+                'positive'
+              )}`}
+            >
+              {ptsPerTsaDiff !== null ? formatSignedDecimal(ptsPerTsaDiff, 2) : '–'}
+            </td>
+            <td className="py-2 px-2.5 text-right text-slate-300">
+              {formatSignedDecimal(tsaDiff, 1)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right whitespace-nowrap ${getDiffPolarityClass(
+                fgmDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(fgmDiff)} / {formatSignedInt(fgaDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                fgPct.diff,
+                'positive'
+              )}`}
+            >
+              {fgPct.text}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right whitespace-nowrap ${getDiffPolarityClass(
+                fg2mDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(fg2mDiff)} / {formatSignedInt(fg2aDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                fg2Pct.diff,
+                'positive'
+              )}`}
+            >
+              {fg2Pct.text}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right whitespace-nowrap ${getDiffPolarityClass(
+                fg3mDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(fg3mDiff)} / {formatSignedInt(fg3aDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                fg3Pct.diff,
+                'positive'
+              )}`}
+            >
+              {fg3Pct.text}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right whitespace-nowrap ${getDiffPolarityClass(
+                ftmDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(ftmDiff)} / {formatSignedInt(ftaDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                ftPct.diff,
+                'positive'
+              )}`}
+            >
+              {ftPct.text}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(orebDiff, 'positive')}`}>
+              {formatSignedInt(orebDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(drebDiff, 'positive')}`}>
+              {formatSignedInt(drebDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                rebDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(rebDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(astDiff, 'positive')}`}>
+              {formatSignedInt(astDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(stlDiff, 'positive')}`}>
+              {formatSignedInt(stlDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(blkDiff, 'positive')}`}>
+              {formatSignedInt(blkDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(tovDiff, 'negative')}`}>
+              {formatSignedInt(tovDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(pfDiff, 'negative')}`}>
+              {formatSignedInt(pfDiff)}
+            </td>
+            <td className={`py-2 px-2.5 text-right ${getDiffPolarityClass(fdDiff, 'positive')}`}>
+              {formatSignedInt(fdDiff)}
+            </td>
+            <td
+              className={`py-2 px-2.5 text-right font-medium ${getDiffPolarityClass(
+                pirDiff,
+                'positive'
+              )}`}
+            >
+              {formatSignedInt(pirDiff)}
+            </td>
+            {visibleCustomStats.map((cs) => {
+              const diff = (primary.customCounts[cs.id] || 0) - (opponent.customCounts[cs.id] || 0);
+              const polarity =
+                cs.category === 'positive'
+                  ? 'positive'
+                  : cs.category === 'negative'
+                  ? 'negative'
+                  : 'neutral';
+              return (
+                <td
+                  key={cs.id}
+                  className={`py-2 px-2.5 text-right ${getDiffPolarityClass(diff, polarity)}`}
+                >
+                  {formatSignedInt(diff)}
+                </td>
+              );
+            })}
+          </>
+        )}
+        {hasPlayerRows && (
+          <>
+            <td className="py-2 px-2.5 text-right text-slate-500">–</td>
+            <td className="py-2 px-2.5 text-right text-slate-500">–</td>
+          </>
+        )}
+      </tr>
+    );
+  };
+
   const emptyColSpan =
     (statMode === 'advanced' ? 12 : 22 + visibleCustomStats.length) +
     (hasPlayerRows ? 2 : 0);
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+      <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span
             className="w-2.5 h-2.5 rounded-full shrink-0"
             style={{ backgroundColor: teamColor }}
           />
           <h3 className="text-sm font-semibold font-display text-slate-100">{teamName}</h3>
-          <span className="text-xs text-slate-400">
-            ·{' '}
-            {manualMode
-              ? 'Direkt erfasst'
-              : trackingMode === 'team_only'
-              ? 'Nur Team-Statistik'
-              : 'Einzelspieler-Statistik'}
-          </span>
+          {opponentComparison ? (
+            <>
+              <span className="text-xs text-slate-500">vs.</span>
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: opponentComparison.teamColor }}
+              />
+              <span className="text-sm font-semibold font-display text-slate-200">
+                {opponentComparison.teamName}
+              </span>
+            </>
+          ) : (
+            <span className="text-xs text-slate-400">
+              ·{' '}
+              {manualMode
+                ? 'Direkt erfasst'
+                : trackingMode === 'team_only'
+                ? 'Nur Team-Statistik'
+                : 'Einzelspieler-Statistik'}
+            </span>
+          )}
         </div>
         <span className="font-mono tabular-nums text-sm font-bold text-slate-100">
-          {totals.pts} PTS
+          {opponentComparison
+            ? `${totals.pts} : ${opponentComparison.totals.pts} PTS`
+            : `${totals.pts} PTS`}
         </span>
       </div>
 
@@ -529,7 +1041,10 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-              {renderSortHeader('name', 'Spieler', { align: 'left', stickyLeft: true })}
+              {renderSortHeader('name', hasPlayerRows ? 'Spieler' : 'Team / Vergleich', {
+                align: 'left',
+                stickyLeft: true,
+              })}
               {statMode === 'advanced' ? (
                 <>
                   {renderSortHeader('tsa', 'TSA', {
@@ -569,6 +1084,12 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
               ) : (
                 <>
                   {renderSortHeader('pts', 'PTS', { title: 'Punkte' })}
+                  {renderSortHeader('ptsPerTsa', 'PKT/TSA', {
+                    title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
+                  })}
+                  {renderSortHeader('tsa', 'TSA', {
+                    title: 'True Shooting Attempts (FGA + 0,44 × FTA)',
+                  })}
                   {renderSortHeader('fgm', 'FG', { title: 'Feldwürfe gesamt (Treffer-Versuche)' })}
                   {renderSortHeader('fgPct', 'FG%', { title: 'Feldwurfquote gesamt' })}
                   {renderSortHeader('fg2m', '2P', { title: '2-Punkte-Würfe (2er: Treffer-Versuche)' })}
@@ -577,12 +1098,6 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
                   {renderSortHeader('fg3Pct', '3P%', { title: 'Dreierquote (3er%)' })}
                   {renderSortHeader('ftm', 'FT', { title: 'Freiwürfe' })}
                   {renderSortHeader('ftPct', 'FT%', { title: 'Freiwurfquote' })}
-                  {renderSortHeader('tsa', 'TSA', {
-                    title: 'True Shooting Attempts (FGA + 0,44 × FTA)',
-                  })}
-                  {renderSortHeader('ptsPerTsa', 'PKT/TSA', {
-                    title: 'Punkte pro True Shooting Attempt (PTS / TSA)',
-                  })}
                   {renderSortHeader('oreb', 'OR', { title: 'Offensiv-Rebounds' })}
                   {renderSortHeader('dreb', 'DR', { title: 'Defensiv-Rebounds' })}
                   {renderSortHeader('reb', 'REB', { title: 'Rebounds gesamt' })}
@@ -607,7 +1122,7 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
             </tr>
           </thead>
           <tbody>
-            {sortedRows.length === 0 ? (
+            {rows.length === 0 && !opponentComparison ? (
               <tr>
                 <td
                   colSpan={emptyColSpan}
@@ -618,8 +1133,24 @@ export const BoxScoreTable: React.FC<BoxScoreTableProps> = React.memo(({
               </tr>
             ) : (
               <>
-                {sortedRows.map((r) => renderRow(r, false))}
-                {renderRow(totals, true)}
+                {displayRows.map((r) => renderRow(r, { variant: 'normal' }))}
+                {renderRow(totals, {
+                  variant: 'total',
+                  rowSide: teamSide,
+                  dotColor: opponentComparison ? teamColor : undefined,
+                })}
+                {opponentComparison && (
+                  <>
+                    {renderRow(opponentComparison.totals, {
+                      variant: 'opponentTotal',
+                      rowSide: opponentComparison.teamSide,
+                      dotColor: opponentComparison.teamColor,
+                      labelOverride: `${opponentComparison.teamName} Gesamt`,
+                      advOverride: oppComparisonAdvanced ?? undefined,
+                    })}
+                    {renderDiffRow(totals, opponentComparison.totals)}
+                  </>
+                )}
               </>
             )}
           </tbody>

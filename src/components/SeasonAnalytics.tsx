@@ -29,7 +29,11 @@ import {
 } from '../lib/validation';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
-import { SeasonClipModal, type SeasonClipItem } from './SeasonClipModal';
+import {
+  SeasonClipModal,
+  type ClipEventUpdates,
+  type SeasonClipItem,
+} from './SeasonClipModal';
 import { BoxScoreTable } from './BoxScoreTable';
 import { TsaThresholdLegendBar } from './TsaThresholdControls';
 
@@ -44,6 +48,15 @@ interface SeasonAnalyticsProps {
   defaultPreRollSec?: number;
   tsaThresholds?: [number, number, number];
   tsaColors?: [string, string, string, string];
+  isAdmin?: boolean;
+  playTags?: string[];
+  turnoverReasons?: string[];
+  onUpdateEvent?: (
+    gameId: string,
+    eventId: string,
+    updates: ClipEventUpdates
+  ) => Promise<void>;
+  onDeleteEvent?: (gameId: string, eventId: string) => Promise<void>;
   onOpenGame: (
     gameId: string,
     focus?: { timestampSec?: number; eventId?: string }
@@ -88,6 +101,11 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
   defaultPreRollSec = 10,
   tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
   tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
+  isAdmin = false,
+  playTags = [],
+  turnoverReasons = [],
+  onUpdateEvent,
+  onDeleteEvent,
   onOpenGame,
   onOpenPlayer,
 }) => {
@@ -547,16 +565,23 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       side: 'home' | 'away',
       teamLabel: string,
       playerId: string | null,
-      eventTypes?: EventType[]
+      eventTypes?: EventType[],
+      options?: { teamSide?: 'home' | 'away'; customStatId?: string }
     ) => {
+      const effectiveSide = options?.teamSide ?? side;
+      const effectiveLabel =
+        effectiveSide === 'home' ? game.homeTeamName : game.awayTeamName;
       const gameEvents = (eventsByGame[game.id] || []).filter((ev) => {
-        if (ev.teamSide !== side) return false;
+        if (ev.teamSide !== effectiveSide) return false;
         if (playerId === '__team__') {
           if (!ev.isTeamStat && ev.playerId) return false;
         } else if (playerId && ev.playerId !== playerId) {
           return false;
         }
         if (eventTypes && eventTypes.length > 0 && !eventTypes.includes(ev.eventType)) {
+          return false;
+        }
+        if (options?.customStatId && ev.customStatId !== options.customStatId) {
           return false;
         }
         return true;
@@ -567,8 +592,8 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       const actorTitle = playerObj
         ? `#${playerObj.jerseyNumber || '–'} ${playerObj.name}`
         : playerId === '__team__'
-        ? `${teamLabel} (Team)`
-        : teamLabel;
+        ? `${effectiveLabel || teamLabel} (Team)`
+        : effectiveLabel || teamLabel;
       openClipsForEvents(
         `${actorTitle} · ${game.title}`,
         (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} am ${game.date}`,
@@ -576,6 +601,91 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
       );
     },
     [eventsByGame, playersById, openClipsForEvents]
+  );
+
+  const openTrendPointClips = useCallback(
+    (gameId: string, fallbackTitle: string) => {
+      const game = gamesById.get(gameId);
+      if (!game) return;
+      if (!game.youtubeVideoId) {
+        onOpenGame(gameId);
+        return;
+      }
+      const metricEventTypes: Record<TrendMetric, EventType[] | undefined> = {
+        pts: ['shot_made_2', 'shot_made_3', 'ft_made'],
+        ptsPerTsa: [
+          'shot_made_2',
+          'shot_miss_2',
+          'shot_made_3',
+          'shot_miss_3',
+          'ft_made',
+          'ft_miss',
+        ],
+        tsa: [
+          'shot_made_2',
+          'shot_miss_2',
+          'shot_made_3',
+          'shot_miss_3',
+          'ft_made',
+          'ft_miss',
+        ],
+        fgPct: ['shot_made_2', 'shot_miss_2', 'shot_made_3', 'shot_miss_3'],
+        fg3Pct: ['shot_made_3', 'shot_miss_3'],
+        reb: ['rebound_off', 'rebound_def'],
+        ast: ['assist'],
+        pir: undefined,
+      };
+      const types = metricEventTypes[metric];
+      const gameTeamEvents = allRelevantEvents.filter(
+        (ev) =>
+          ev.gameId === gameId &&
+          (!types || types.length === 0 || types.includes(ev.eventType))
+      );
+      const source =
+        gameTeamEvents.length > 0
+          ? gameTeamEvents
+          : allRelevantEvents.filter((ev) => ev.gameId === gameId);
+      if (source.length === 0) {
+        onOpenGame(gameId);
+        return;
+      }
+      const metricTitle =
+        METRIC_OPTIONS.find((m) => m.key === metric)?.shortLabel || 'Clips';
+      const titleLabel = game.title || fallbackTitle;
+      openClipsForEvents(
+        `${titleLabel} · ${metricTitle}`,
+        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} am ${game.date}`,
+        source
+      );
+    },
+    [gamesById, metric, allRelevantEvents, openClipsForEvents, onOpenGame]
+  );
+
+  const openPlayerSeasonClips = useCallback(
+    (
+      row: { playerId: string; jerseyNumber: string; name: string; gamesPlayed: number },
+      statLabel?: string,
+      eventTypes?: EventType[],
+      customStatId?: string
+    ) => {
+      const matching = allRelevantEvents.filter((ev) => {
+        if (ev.playerId !== row.playerId) return false;
+        if (eventTypes && eventTypes.length > 0 && !eventTypes.includes(ev.eventType)) {
+          return false;
+        }
+        if (customStatId && ev.customStatId !== customStatId) return false;
+        return true;
+      });
+      if (matching.length === 0) return;
+      openClipsForEvents(
+        statLabel
+          ? `#${row.jerseyNumber} ${row.name} · ${statLabel}`
+          : `#${row.jerseyNumber} ${row.name}`,
+        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} in ${row.gamesPlayed} Spielen`,
+        matching
+      );
+    },
+    [allRelevantEvents, openClipsForEvents]
   );
 
   const activeMetricMeta = METRIC_OPTIONS.find((m) => m.key === metric)!;
@@ -1043,10 +1153,6 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         ))}
       </div>
 
-      <TsaThresholdLegendBar
-        thresholds={tsaThresholds}
-        colors={tsaColors}
-      />
 
       {/* Team vs Opponent Season Averages */}
       {teamAverages && opponentAverages && (
@@ -1387,9 +1493,10 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                   return (
                     <g
                       key={pt.tp.gameId}
-                      onClick={() => onOpenGame(pt.tp.gameId)}
+                      onClick={() => openTrendPointClips(pt.tp.gameId, pt.tp.title)}
                       className="cursor-pointer group"
                     >
+                      <title>{`${pt.tp.date} · ${pt.tp.title}: ${formattedVal} (Klick = Clips öffnen)`}</title>
                       <circle
                         cx={pt.x}
                         cy={pt.y}
@@ -1636,8 +1743,43 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                     </tr>
                     {grp.rows.map((row) => {
                       const pct = row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
+                      const handleOpenClassClips = () => {
+                        const groupLabels = new Set<string>(
+                          shotClassifications
+                            .filter((sc) => (sc.group.trim() || 'Allgemein') === grp.group)
+                            .map((sc) => sc.label.trim())
+                        );
+                        grp.rows.forEach((r) => {
+                          if (!r.isUnclassified) groupLabels.add(r.label.trim());
+                        });
+
+                        const matching = row.isUnclassified
+                          ? allRelevantShotEvents.filter(
+                              (ev) =>
+                                !(ev.shotClassifications || []).some((l) =>
+                                  groupLabels.has(l.trim())
+                                )
+                            )
+                          : allRelevantShotEvents.filter((ev) =>
+                              (ev.shotClassifications || []).includes(row.label)
+                            );
+                        openClipsForEvents(
+                          row.isUnclassified
+                            ? `${grp.group}: Keine Angabe`
+                            : `Wurf-Klassifizierung: ${row.label}`,
+                          (n) =>
+                            `${n} ${
+                              n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
+                            } über alle Spiele`,
+                          matching
+                        );
+                      };
                       return (
-                        <tr key={row.label} className="hover:bg-slate-800/35 text-xs">
+                        <tr
+                          key={row.label}
+                          onClick={handleOpenClassClips}
+                          className="hover:bg-slate-800/35 text-xs cursor-pointer"
+                        >
                           <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
                             <span
                               className={`inline-flex items-center gap-2 ${
@@ -1716,36 +1858,9 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                           <td className="py-2.5 px-3 text-right">
                             <button
                               type="button"
-                              onClick={() => {
-                                const groupLabels = new Set<string>(
-                                  shotClassifications
-                                    .filter((sc) => (sc.group.trim() || 'Allgemein') === grp.group)
-                                    .map((sc) => sc.label.trim())
-                                );
-                                grp.rows.forEach((r) => {
-                                  if (!r.isUnclassified) groupLabels.add(r.label.trim());
-                                });
-
-                                const matching = row.isUnclassified
-                                  ? allRelevantShotEvents.filter(
-                                      (ev) =>
-                                        !(ev.shotClassifications || []).some((l) =>
-                                          groupLabels.has(l.trim())
-                                        )
-                                    )
-                                  : allRelevantShotEvents.filter((ev) =>
-                                      (ev.shotClassifications || []).includes(row.label)
-                                    );
-                                openClipsForEvents(
-                                  row.isUnclassified
-                                    ? `${grp.group}: Keine Angabe`
-                                    : `Wurf-Klassifizierung: ${row.label}`,
-                                  (n) =>
-                                    `${n} ${
-                                      n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
-                                    } über alle Spiele`,
-                                  matching
-                                );
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenClassClips();
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
                             >
@@ -1788,8 +1903,19 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {sortedTurnoverRows.map((row) => (
-                  <tr key={row.reason} className="hover:bg-slate-800/35 text-xs">
+                {sortedTurnoverRows.map((row) => {
+                  const openTovClips = () =>
+                    openClipsForEvents(
+                      `Turnover-Grund: ${row.reason}`,
+                      `${row.count} Turnovers über alle Spiele`,
+                      row.events
+                    );
+                  return (
+                  <tr
+                    key={row.reason}
+                    onClick={openTovClips}
+                    className="hover:bg-slate-800/35 text-xs cursor-pointer"
+                  >
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <span
                         className={`font-medium ${
@@ -1818,13 +1944,10 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                     <td className="py-2.5 px-3 text-right">
                       <button
                         type="button"
-                        onClick={() =>
-                          openClipsForEvents(
-                            `Turnover-Grund: ${row.reason}`,
-                            `${row.count} Turnovers über alle Spiele`,
-                            row.events
-                          )
-                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openTovClips();
+                        }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
                       >
                         <Play className="w-3 h-3 fill-current" />
@@ -1832,7 +1955,8 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -2015,7 +2139,6 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                           <span className="font-medium text-slate-100 group-hover:text-orange-400 underline-offset-2 group-hover:underline">
                             {row.name}
                           </span>
-                          <span className="text-slate-500 ml-1.5">{row.position}</span>
                         </button>
                       ) : (
                         <>
@@ -2023,7 +2146,6 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                             #{row.jerseyNumber}
                           </span>
                           <span className="font-medium text-slate-100">{row.name}</span>
-                          <span className="text-slate-500 ml-1.5">{row.position}</span>
                         </>
                       )}
                     </td>
@@ -2037,7 +2159,27 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                           className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
                           title={`TSA gesamt: ${formatTsa(row.tsaTotal)}`}
                         >
-                          {row.tsaPg.toFixed(1)}
+                          <button
+                            type="button"
+                            disabled={row.fga + row.fta === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'TSA', [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                                'ft_made',
+                                'ft_miss',
+                              ])
+                            }
+                            className={
+                              row.fga + row.fta > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.tsaPg.toFixed(1)}
+                          </button>
                         </td>
                         <td
                           className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
@@ -2053,79 +2195,406 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                               : undefined
                           }
                         >
-                          {formatPtsPerTsa(row.ptsPerTsa)}
+                          <button
+                            type="button"
+                            disabled={row.fga + row.fta === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'PKT/TSA', [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                                'ft_made',
+                                'ft_miss',
+                              ])
+                            }
+                            className={
+                              row.fga + row.fta > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatPtsPerTsa(row.ptsPerTsa)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {formatAdvancedPct(row.advanced.threePAr)}
+                          <button
+                            type="button"
+                            disabled={row.fga === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(
+                                row,
+                                '3PAr',
+                                row.fg3a > 0
+                                  ? ['shot_made_3', 'shot_miss_3']
+                                  : ['shot_made_2', 'shot_miss_2', 'shot_made_3', 'shot_miss_3']
+                              )
+                            }
+                            className={
+                              row.fga > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.threePAr)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-sky-300">
-                          {formatAdvancedPct(row.advanced.astPct)}
+                          <button
+                            type="button"
+                            disabled={row.apg === 0}
+                            onClick={() => openPlayerSeasonClips(row, 'Assists', ['assist'])}
+                            className={
+                              row.apg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.astPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-300">
-                          {formatAdvancedPct(row.advanced.orbPct)}
+                          <button
+                            type="button"
+                            disabled={(row.advanced.orbPct ?? 0) === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Offensiv-Rebounds', ['rebound_off'])
+                            }
+                            className={
+                              (row.advanced.orbPct ?? 0) > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.orbPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-blue-300">
-                          {formatAdvancedPct(row.advanced.drbPct)}
+                          <button
+                            type="button"
+                            disabled={(row.advanced.drbPct ?? 0) === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Defensiv-Rebounds', ['rebound_def'])
+                            }
+                            className={
+                              (row.advanced.drbPct ?? 0) > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.drbPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
-                          {formatAdvancedPct(row.advanced.rebPct)}
+                          <button
+                            type="button"
+                            disabled={row.rpg === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Rebounds', [
+                                'rebound_off',
+                                'rebound_def',
+                              ])
+                            }
+                            className={
+                              row.rpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.rebPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-violet-300">
-                          {formatAdvancedPct(row.advanced.blkPct)}
+                          <button
+                            type="button"
+                            disabled={row.bpg === 0}
+                            onClick={() => openPlayerSeasonClips(row, 'Blocks', ['block'])}
+                            className={
+                              row.bpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.blkPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-cyan-300">
-                          {formatAdvancedPct(row.advanced.stlPct)}
+                          <button
+                            type="button"
+                            disabled={row.spg === 0}
+                            onClick={() => openPlayerSeasonClips(row, 'Steals', ['steal'])}
+                            className={
+                              row.spg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.stlPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
-                          {formatAdvancedPct(row.advanced.tovPct)}
+                          <button
+                            type="button"
+                            disabled={row.tpg === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Turnovers', ['turnover'])
+                            }
+                            className={
+                              row.tpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.tovPct)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-emerald-300">
-                          {formatAdvancedPct(row.advanced.usgPct)}
+                          <button
+                            type="button"
+                            disabled={row.fga + row.fta + row.tpg === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Usage-Aktionen', [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                                'ft_made',
+                                'ft_miss',
+                                'turnover',
+                              ])
+                            }
+                            className={
+                              row.fga + row.fta + row.tpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatAdvancedPct(row.advanced.usgPct)}
+                          </button>
                         </td>
                       </>
                     ) : (
                       <>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {row.ptsTotal}
+                          <button
+                            type="button"
+                            disabled={row.ptsTotal === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Punkte', [
+                                'shot_made_2',
+                                'shot_made_3',
+                                'ft_made',
+                              ])
+                            }
+                            className={
+                              row.ptsTotal > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.ptsTotal}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-orange-400">
-                          {row.ppg}
+                          <button
+                            type="button"
+                            disabled={row.ptsTotal === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Punkte', [
+                                'shot_made_2',
+                                'shot_made_3',
+                                'ft_made',
+                              ])
+                            }
+                            className={
+                              row.ptsTotal > 0
+                                ? 'hover:text-orange-300 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.ppg}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                          {row.rpg}
+                          <button
+                            type="button"
+                            disabled={row.rpg === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Rebounds', [
+                                'rebound_off',
+                                'rebound_def',
+                              ])
+                            }
+                            className={
+                              row.rpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.rpg}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                          {row.apg}
+                          <button
+                            type="button"
+                            disabled={row.apg === 0}
+                            onClick={() => openPlayerSeasonClips(row, 'Assists', ['assist'])}
+                            className={
+                              row.apg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.apg}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {row.spg}
+                          <button
+                            type="button"
+                            disabled={row.spg === 0}
+                            onClick={() => openPlayerSeasonClips(row, 'Steals', ['steal'])}
+                            className={
+                              row.spg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.spg}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {row.bpg}
+                          <button
+                            type="button"
+                            disabled={row.bpg === 0}
+                            onClick={() => openPlayerSeasonClips(row, 'Blocks', ['block'])}
+                            className={
+                              row.bpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.bpg}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
-                          {row.tpg}
+                          <button
+                            type="button"
+                            disabled={row.tpg === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Turnovers', ['turnover'])
+                            }
+                            className={
+                              row.tpg > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.tpg}
+                          </button>
                         </td>
                         <td
                           className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300"
                           title={`${row.fdTotal} gezogene Fouls gesamt`}
                         >
-                          {row.fdpg}
+                          <button
+                            type="button"
+                            disabled={row.fdTotal === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Gezogene Fouls', ['foul_drawn'])
+                            }
+                            className={
+                              row.fdTotal > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.fdpg}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {formatPct(row.fgm, row.fga)}
+                          <button
+                            type="button"
+                            disabled={row.fga === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Feldwürfe (FG)', [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                              ])
+                            }
+                            className={
+                              row.fga > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatPct(row.fgm, row.fga)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {formatPct(row.fg3m, row.fg3a)}
+                          <button
+                            type="button"
+                            disabled={row.fg3a === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, '3-Punkte-Würfe', [
+                                'shot_made_3',
+                                'shot_miss_3',
+                              ])
+                            }
+                            className={
+                              row.fg3a > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatPct(row.fg3m, row.fg3a)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                          {formatPct(row.ftm, row.fta)}
+                          <button
+                            type="button"
+                            disabled={row.fta === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'Freiwürfe (FT)', [
+                                'ft_made',
+                                'ft_miss',
+                              ])
+                            }
+                            className={
+                              row.fta > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatPct(row.ftm, row.fta)}
+                          </button>
                         </td>
                         <td
                           className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
                           title={`TSA gesamt: ${formatTsa(row.tsaTotal)}`}
                         >
-                          {row.tsaPg.toFixed(1)}
+                          <button
+                            type="button"
+                            disabled={row.fga + row.fta === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'TSA', [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                                'ft_made',
+                                'ft_miss',
+                              ])
+                            }
+                            className={
+                              row.fga + row.fta > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {row.tsaPg.toFixed(1)}
+                          </button>
                         </td>
                         <td
                           className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
@@ -2141,19 +2610,66 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                               : undefined
                           }
                         >
-                          {formatPtsPerTsa(row.ptsPerTsa)}
+                          <button
+                            type="button"
+                            disabled={row.fga + row.fta === 0}
+                            onClick={() =>
+                              openPlayerSeasonClips(row, 'PKT/TSA', [
+                                'shot_made_2',
+                                'shot_miss_2',
+                                'shot_made_3',
+                                'shot_miss_3',
+                                'ft_made',
+                                'ft_miss',
+                              ])
+                            }
+                            className={
+                              row.fga + row.fta > 0
+                                ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                : ''
+                            }
+                          >
+                            {formatPtsPerTsa(row.ptsPerTsa)}
+                          </button>
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
-                          {row.pirAvg}
-                        </td>
-                        {visibleCustomStats.map((cs) => (
-                          <td
-                            key={cs.id}
-                            className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                          <button
+                            type="button"
+                            onClick={() => openPlayerSeasonClips(row)}
+                            className="hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer"
                           >
-                            {row.customTotals[cs.id] || 0}
-                          </td>
-                        ))}
+                            {row.pirAvg}
+                          </button>
+                        </td>
+                        {visibleCustomStats.map((cs) => {
+                          const count = row.customTotals[cs.id] || 0;
+                          return (
+                            <td
+                              key={cs.id}
+                              className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                            >
+                              <button
+                                type="button"
+                                disabled={count === 0}
+                                onClick={() =>
+                                  openPlayerSeasonClips(
+                                    row,
+                                    cs.label,
+                                    ['custom_stat'],
+                                    cs.id
+                                  )
+                                }
+                                className={
+                                  count > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {count}
+                              </button>
+                            </td>
+                          );
+                        })}
                       </>
                     )}
                     <td
@@ -2370,57 +2886,75 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
                     </div>
                   </div>
 
-                  {!isCollapsed && (
-                    <div className="p-3 sm:p-4 space-y-3 border-t border-slate-800/80">
-                      <BoxScoreTable
-                        teamName={gbs.teamName}
-                        teamColor={gbs.teamColor}
-                        trackingMode={gbs.teamTrackingMode}
-                        rows={gbs.teamRows}
-                        totals={gbs.teamTotals}
-                        opponentTotals={gbs.oppTotals}
-                        customStats={customStats}
-                        tsaThresholds={tsaThresholds}
-                        tsaColors={tsaColors}
-                        manualMode={Boolean(gbs.game.manualBoxScore)}
-                        statMode={boxScoreStatMode}
-                        onFilterByPlayer={(playerId, eventTypes) =>
-                          openGameBoxScoreClips(
-                            gbs.game,
-                            gbs.targetSide,
-                            gbs.teamName,
-                            playerId,
-                            eventTypes
-                          )
-                        }
-                      />
-
-                      {showOpponentBoxScores && (
+                  {!isCollapsed && (() => {
+                    const oppHasPlayers = gbs.oppRows.some((r) => !r.isTeamRow);
+                    const combineOpponentInTable = showOpponentBoxScores && !oppHasPlayers;
+                    return (
+                      <div className="p-3 sm:p-4 space-y-3 border-t border-slate-800/80">
                         <BoxScoreTable
-                          teamName={`${gbs.oppTeamName} (Gegner)`}
-                          teamColor={gbs.oppTeamColor}
-                          trackingMode={gbs.oppTrackingMode}
-                          rows={gbs.oppRows}
-                          totals={gbs.oppTotals}
-                          opponentTotals={gbs.teamTotals}
+                          teamName={gbs.teamName}
+                          teamColor={gbs.teamColor}
+                          teamSide={gbs.targetSide}
+                          trackingMode={gbs.teamTrackingMode}
+                          rows={gbs.teamRows}
+                          totals={gbs.teamTotals}
+                          opponentTotals={gbs.oppTotals}
+                          opponentComparison={
+                            combineOpponentInTable
+                              ? {
+                                  teamName: gbs.oppTeamName,
+                                  teamColor: gbs.oppTeamColor,
+                                  teamSide: gbs.oppSide,
+                                  totals: gbs.oppTotals,
+                                }
+                              : undefined
+                          }
                           customStats={customStats}
                           tsaThresholds={tsaThresholds}
                           tsaColors={tsaColors}
                           manualMode={Boolean(gbs.game.manualBoxScore)}
                           statMode={boxScoreStatMode}
-                          onFilterByPlayer={(playerId, eventTypes) =>
+                          onFilterByPlayer={(playerId, eventTypes, options) =>
                             openGameBoxScoreClips(
                               gbs.game,
-                              gbs.oppSide,
-                              gbs.oppTeamName,
+                              gbs.targetSide,
+                              gbs.teamName,
                               playerId,
-                              eventTypes
+                              eventTypes,
+                              options
                             )
                           }
                         />
-                      )}
-                    </div>
-                  )}
+
+                        {showOpponentBoxScores && oppHasPlayers && (
+                          <BoxScoreTable
+                            teamName={`${gbs.oppTeamName} (Gegner)`}
+                            teamColor={gbs.oppTeamColor}
+                            teamSide={gbs.oppSide}
+                            trackingMode={gbs.oppTrackingMode}
+                            rows={gbs.oppRows}
+                            totals={gbs.oppTotals}
+                            opponentTotals={gbs.teamTotals}
+                            customStats={customStats}
+                            tsaThresholds={tsaThresholds}
+                            tsaColors={tsaColors}
+                            manualMode={Boolean(gbs.game.manualBoxScore)}
+                            statMode={boxScoreStatMode}
+                            onFilterByPlayer={(playerId, eventTypes, options) =>
+                              openGameBoxScoreClips(
+                                gbs.game,
+                                gbs.oppSide,
+                                gbs.oppTeamName,
+                                playerId,
+                                eventTypes,
+                                options
+                              )
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -2436,6 +2970,50 @@ export const SeasonAnalytics: React.FC<SeasonAnalyticsProps> = ({
         initialIndex={clipModal?.initialIndex || 0}
         playersById={playersById}
         defaultPreRollSec={defaultPreRollSec}
+        isAdmin={isAdmin}
+        customStats={customStats}
+        shotClassifications={shotClassifications}
+        playTags={playTags}
+        turnoverReasons={turnoverReasons}
+        onUpdateEvent={
+          onUpdateEvent
+            ? async (gameId, eventId, updates) => {
+                await onUpdateEvent(gameId, eventId, updates);
+                setClipModal((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        clips: prev.clips.map((c) => ({
+                          ...c,
+                          event:
+                            c.event.id === eventId ? { ...c.event, ...updates } : c.event,
+                          relatedEvents: c.relatedEvents?.map((r) =>
+                            r.id === eventId ? { ...r, ...updates } : r
+                          ),
+                        })),
+                      }
+                    : null
+                );
+              }
+            : undefined
+        }
+        onDeleteEvent={
+          onDeleteEvent
+            ? async (gameId, eventId) => {
+                await onDeleteEvent(gameId, eventId);
+                setClipModal((prev) => {
+                  if (!prev) return null;
+                  const nextClips = prev.clips
+                    .filter((c) => c.event.id !== eventId)
+                    .map((c) => ({
+                      ...c,
+                      relatedEvents: c.relatedEvents?.filter((r) => r.id !== eventId),
+                    }));
+                  return nextClips.length > 0 ? { ...prev, clips: nextClips } : null;
+                });
+              }
+            : undefined
+        }
         onClose={() => setClipModal(null)}
         onOpenInGame={(gameId, timestampSec, eventId) =>
           onOpenGame(gameId, { timestampSec, eventId })

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Clock, Edit3, Film, Lock, Settings2, Tag, Unlock } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Clock, Edit3, Film, Lock, Play, Settings2, Tag, Unlock } from 'lucide-react';
 import type {
   CustomStat,
   CustomStatCategory,
@@ -23,7 +23,10 @@ import {
   filterEvents,
   computeShotClassificationStats,
   groupShotClassificationBreakdown,
+  groupEventsIntoClips,
+  formatPct,
   formatPtsPerTsa,
+  formatTsa,
   getPtsPerTsaColor,
   type PlayStatsRow,
 } from '../lib/stats';
@@ -49,6 +52,11 @@ import { ManualBoxScoreEditor } from './ManualBoxScoreEditor';
 import { TimelineOfficialStatsEditor } from './TimelineOfficialStatsEditor';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
 import { ScoringProgressionChart } from './ScoringProgressionChart';
+import {
+  SeasonClipModal,
+  type ClipEventUpdates,
+  type SeasonClipItem,
+} from './SeasonClipModal';
 
 interface GameWorkspaceProps {
   game: Game;
@@ -64,6 +72,7 @@ interface GameWorkspaceProps {
     eventId?: string;
     nonce: number;
   } | null;
+  isAdmin?: boolean;
   isPlayerView?: boolean;
   canManageGame?: boolean;
   canTrackStats?: boolean;
@@ -91,19 +100,7 @@ interface GameWorkspaceProps {
   }) => Promise<GameEvent>;
   onUpdateEvent: (
     eventId: string,
-    updates: {
-      note?: string;
-      tags?: string[];
-      shotClassifications?: string[];
-      turnoverReason?: string;
-      playOutcome?: PlayOutcome;
-      timestampSec?: number;
-      quarter?: Quarter;
-      teamSide?: TeamSide;
-      teamId?: string;
-      playerId?: string;
-      isTeamStat?: boolean;
-    }
+    updates: ClipEventUpdates
   ) => Promise<void>;
   onDeleteEvent: (eventId: string) => Promise<void>;
   onCreateCustomStat: (input: {
@@ -151,6 +148,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   shotClassifications,
   settings,
   initialFocus,
+  isAdmin = false,
   isPlayerView = false,
   canManageGame,
   canTrackStats,
@@ -188,7 +186,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   } | null>(null);
   const [followUp, setFollowUp] = useState<FollowUpPrompt | null>(null);
   const [filter, setFilter] = useState<EventFilterState>(DEFAULT_FILTER);
-  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline' | 'scoreflow' | 'classifications'>('both');
+  const [rightTab, setRightTab] = useState<'both' | 'shotchart' | 'timeline' | 'scoreflow'>('both');
   const [editingManualBoxScore, setEditingManualBoxScore] = useState<boolean>(() =>
     Boolean(
       game.manualBoxScore &&
@@ -201,7 +199,13 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   const [manualModeError, setManualModeError] = useState('');
   const [boxStatMode, setBoxStatMode] = useState<'standard' | 'advanced'>('standard');
   const [editingTimelineOfficialStats, setEditingTimelineOfficialStats] = useState(false);
-  const [classificationTeamSide, setClassificationTeamSide] = useState<'home' | 'away'>('home');
+  const [tacticalTeamSide, setTacticalTeamSide] = useState<'home' | 'away'>('home');
+  const [clipModal, setClipModal] = useState<{
+    title: string;
+    subtitle?: string;
+    clips: SeasonClipItem[];
+    initialIndex: number;
+  } | null>(null);
 
   const effectiveCanManageGame =
     canManageGame !== undefined ? canManageGame : !isPlayerView;
@@ -238,6 +242,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   onCreateEventRef.current = onCreateEvent;
   const onUpdateEventRef = useRef(onUpdateEvent);
   onUpdateEventRef.current = onUpdateEvent;
+  const customStatsRef = useRef(customStats);
+  customStatsRef.current = customStats;
 
   const hasAutoQuarters = useMemo(
     () => hasQuarterEndMarkers(game.quarterEndMarkers),
@@ -367,7 +373,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
 
   const classificationEvents = useMemo(() => {
     return events.filter((ev) => {
-      if (ev.teamSide !== classificationTeamSide) return false;
+      if (ev.teamSide !== tacticalTeamSide) return false;
       return (
         ev.eventType === 'shot_made_2' ||
         ev.eventType === 'shot_miss_2' ||
@@ -375,7 +381,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
         ev.eventType === 'shot_miss_3'
       );
     });
-  }, [events, classificationTeamSide]);
+  }, [events, tacticalTeamSide]);
 
   const classificationBreakdown = useMemo(
     () => computeShotClassificationStats(classificationEvents),
@@ -689,20 +695,117 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
     );
   }, []);
 
+  const openClipsForEvents = useCallback(
+    (
+      title: string,
+      buildSubtitle: (clipCount: number) => string,
+      sourceEvents: GameEvent[],
+      initialEventId?: string
+    ) => {
+      if (!gameRef.current.youtubeVideoId || sourceEvents.length === 0) return;
+      const groups = groupEventsIntoClips(sourceEvents);
+      const items: SeasonClipItem[] = groups
+        .map((grp) => ({
+          game: gameRef.current,
+          event: grp.primaryEvent,
+          relatedEvents: grp.relatedEvents,
+        }))
+        .sort((a, b) => a.event.timestampSec - b.event.timestampSec);
+      if (items.length === 0) return;
+      const initialIndex = initialEventId
+        ? Math.max(
+            0,
+            items.findIndex(
+              (c) =>
+                c.event.id === initialEventId ||
+                (c.relatedEvents || []).some((re) => re.id === initialEventId)
+            )
+          )
+        : 0;
+      setClipModal({
+        title,
+        subtitle: buildSubtitle(items.length),
+        clips: items,
+        initialIndex,
+      });
+    },
+    []
+  );
+
   const handleBoxScoreFilter = useCallback(
-    (playerId: string | null, eventTypes?: EventType[]) => {
-      const nextFilter: EventFilterState = {
+    (
+      playerId: string | null,
+      eventTypes?: EventType[],
+      options?: { teamSide?: 'home' | 'away'; customStatId?: string }
+    ) => {
+      if (!gameRef.current.youtubeVideoId) return;
+      const statFilter: EventFilterState = {
         ...DEFAULT_FILTER,
+        teamSide: options?.teamSide ?? 'all',
         playerId: playerId || 'all',
         eventTypes: eventTypes || [],
+        customStatId: options?.customStatId || '',
       };
-      setFilter(nextFilter);
-      const matching = filterEvents(eventsRef.current, nextFilter, playersByIdRef.current);
-      if (matching.length > 0) {
-        handleSelectEvent(matching[0]);
+      const matching = filterEvents(
+        eventsRef.current,
+        statFilter,
+        playersByIdRef.current
+      );
+      if (matching.length === 0) return;
+
+      const sideName =
+        options?.teamSide === 'home'
+          ? gameRef.current.homeTeamName
+          : options?.teamSide === 'away'
+          ? gameRef.current.awayTeamName
+          : gameRef.current.title;
+      const playerObj =
+        playerId && playerId !== '__team__'
+          ? playersByIdRef.current.get(playerId)
+          : undefined;
+      const actorTitle = playerObj
+        ? `#${playerObj.jerseyNumber || '–'} ${playerObj.name}`
+        : playerId === '__team__'
+        ? `${sideName} (Team)`
+        : `${sideName} Gesamt`;
+
+      let statContext = '';
+      if (options?.customStatId) {
+        statContext =
+          customStatsRef.current.find((c) => c.id === options.customStatId)
+            ?.label || 'Eigene Statistik';
+      } else if (eventTypes && eventTypes.length > 0) {
+        const key = [...eventTypes].sort().join(',');
+        const labelMap: Record<string, string> = {
+          'ft_made,shot_made_2,shot_made_3': 'Punkte',
+          'shot_made_2,shot_made_3,shot_miss_2,shot_miss_3': 'Feldwürfe (FG)',
+          'shot_made_2,shot_miss_2': '2-Punkte-Würfe',
+          'shot_made_3,shot_miss_3': '3-Punkte-Würfe',
+          'ft_made,ft_miss': 'Freiwürfe (FT)',
+          'ft_made,ft_miss,shot_made_2,shot_made_3,shot_miss_2,shot_miss_3':
+            'Wurfversuche (TSA)',
+          'ft_made,ft_miss,shot_made_2,shot_made_3,shot_miss_2,shot_miss_3,turnover':
+            'Usage-Aktionen',
+          rebound_off: 'Offensiv-Rebounds',
+          rebound_def: 'Defensiv-Rebounds',
+          'rebound_def,rebound_off': 'Rebounds',
+          assist: 'Assists',
+          steal: 'Steals',
+          block: 'Blocks',
+          turnover: 'Turnovers',
+          'foul,foul_offensive': 'Fouls',
+          foul_drawn: 'Gezogene Fouls',
+        };
+        statContext = labelMap[key] || '';
       }
+
+      openClipsForEvents(
+        statContext ? `${actorTitle} · ${statContext}` : actorTitle,
+        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} · ${gameRef.current.title}`,
+        matching
+      );
     },
-    [handleSelectEvent]
+    [openClipsForEvents]
   );
 
   const handleResetFilter = useCallback(() => {
@@ -718,16 +821,74 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
   const handleClearPendingShot = useCallback(() => setPendingShot(null), []);
   const handleDismissFollowUp = useCallback(() => setFollowUp(null), []);
 
-  const handleSelectPlay = useCallback((row: PlayStatsRow) => {
-    setFilter((prev) => ({
-      ...DEFAULT_FILTER,
-      tag: prev.tag === row.playName ? '' : row.playName,
-    }));
-    if (row.firstTimestampSec !== undefined) {
-      const targetSec = Math.max(0, row.firstTimestampSec - preRollSecRef.current);
-      playerRef.current?.seekTo(targetSec, true);
-    }
-  }, []);
+  const handleOpenPlayClips = useCallback(
+    (row: PlayStatsRow) => {
+      const teamName =
+        tacticalTeamSide === 'home' ? gameRef.current.homeTeamName : gameRef.current.awayTeamName;
+      const matching = eventsRef.current.filter(
+        (ev) => ev.teamSide === tacticalTeamSide && ev.tags.includes(row.playName)
+      );
+      openClipsForEvents(
+        `Spielzug: ${row.playName}`,
+        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} · ${teamName}`,
+        matching
+      );
+    },
+    [tacticalTeamSide, openClipsForEvents]
+  );
+
+  const shotModalEvents = useMemo(
+    () =>
+      filteredEvents.filter(
+        (ev) =>
+          (ev.eventType === 'shot_made_2' ||
+            ev.eventType === 'shot_miss_2' ||
+            ev.eventType === 'shot_made_3' ||
+            ev.eventType === 'shot_miss_3') &&
+          ev.shotX >= 0 &&
+          ev.shotY >= 0
+      ),
+    [filteredEvents]
+  );
+
+  const handleOpenShotClip = useCallback(
+    (ev: GameEvent) => {
+      if (!gameRef.current.youtubeVideoId) return;
+      const scopeName =
+        filter.teamSide === 'home'
+          ? gameRef.current.homeTeamName
+          : filter.teamSide === 'away'
+          ? gameRef.current.awayTeamName
+          : 'Beide Teams';
+      openClipsForEvents(
+        `Shot Chart – ${scopeName}`,
+        (n) => (n === 1 ? '1 gefilterter Wurf-Clip' : `${n} gefilterte Würfe`),
+        shotModalEvents.length > 0 ? shotModalEvents : [ev],
+        ev.id
+      );
+    },
+    [filter.teamSide, shotModalEvents, openClipsForEvents]
+  );
+
+  const handleOpenScoringClip = useCallback(
+    (ev: GameEvent) => {
+      if (!gameRef.current.youtubeVideoId) return;
+      const scoringEvents = eventsRef.current.filter(
+        (item) =>
+          (item.teamSide === 'home' || item.teamSide === 'away') &&
+          (item.eventType === 'shot_made_2' ||
+            item.eventType === 'shot_made_3' ||
+            item.eventType === 'ft_made')
+      );
+      openClipsForEvents(
+        `Punkteverlauf · ${gameRef.current.title}`,
+        (n) => (n === 1 ? '1 Scoring-Clip' : `${n} Scoring-Clips`),
+        scoringEvents.length > 0 ? scoringEvents : [ev],
+        ev.id
+      );
+    },
+    [openClipsForEvents]
+  );
 
   return (
     <div className="space-y-5">
@@ -832,8 +993,35 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 const qs = quarterScores[q];
                 const hasPoints = qs.home > 0 || qs.away > 0;
                 const isActiveQuarter = quarter === q;
+                const quarterEvents = game.youtubeVideoId
+                  ? events.filter((ev) => ev.quarter === q)
+                  : [];
+                const canOpenQuarterClips =
+                  Boolean(game.youtubeVideoId) && quarterEvents.length > 0;
                 return (
-                  <div key={q} className="text-center px-1 whitespace-nowrap">
+                  <button
+                    key={q}
+                    type="button"
+                    disabled={!canOpenQuarterClips}
+                    onClick={() => {
+                      if (!canOpenQuarterClips) return;
+                      openClipsForEvents(
+                        `${q} · ${game.title}`,
+                        (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} in ${q}`,
+                        quarterEvents
+                      );
+                    }}
+                    title={
+                      canOpenQuarterClips
+                        ? `${q}-Clips im Popup ansehen`
+                        : undefined
+                    }
+                    className={`text-center px-1.5 py-0.5 rounded-md whitespace-nowrap transition-colors ${
+                      canOpenQuarterClips
+                        ? 'hover:bg-slate-800/80 cursor-pointer'
+                        : 'cursor-default'
+                    }`}
+                  >
                     <div
                       className={`text-[10px] leading-tight ${
                         isActiveQuarter ? 'text-orange-400 font-semibold' : 'text-slate-500'
@@ -854,7 +1042,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                         ? '–:–'
                         : `${qs.home}:${qs.away}`}
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -1206,17 +1394,6 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             >
               Punkteverlauf
             </button>
-            <button
-              type="button"
-              onClick={() => setRightTab('classifications')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                rightTab === 'classifications'
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Wurf-Klassifizierung
-            </button>
           </div>
           {loadingEvents && (
             <span className="text-xs text-slate-400 pr-2 whitespace-nowrap">Lade Aktionen...</span>
@@ -1261,7 +1438,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                   interactive={!isReadOnly}
                   pendingShot={isReadOnly ? null : pendingShot}
                   onSelectCourtLocation={isReadOnly ? undefined : handleSelectCourtLocation}
-                  onSelectShotEvent={handleSelectEvent}
+                  onSelectShotEvent={game.youtubeVideoId ? handleOpenShotClip : undefined}
                   compact
                 />
               </div>
@@ -1293,7 +1470,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
         )}
 
         {rightTab === 'shotchart' && (
-          <div className="max-w-2xl mx-auto">
+          <div className="max-w-xl mx-auto">
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold font-display text-slate-100">
@@ -1329,7 +1506,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
                 interactive={!isReadOnly}
                 pendingShot={isReadOnly ? null : pendingShot}
                 onSelectCourtLocation={isReadOnly ? undefined : handleSelectCourtLocation}
-                onSelectShotEvent={handleSelectEvent}
+                onSelectShotEvent={game.youtubeVideoId ? handleOpenShotClip : undefined}
                 compact={false}
               />
             </div>
@@ -1369,153 +1546,8 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             duration={duration}
             activeEventId={activeEventId}
             hasVideo={Boolean(game.youtubeVideoId)}
-            onSelectEvent={handleSelectEvent}
+            onSelectEvent={game.youtubeVideoId ? handleOpenScoringClip : undefined}
           />
-        )}
-
-        {rightTab === 'classifications' && (
-          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold font-display text-slate-100">
-                Wurf-Analyse nach Klassifizierung
-              </h2>
-              <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                {(['home', 'away'] as const).map((side) => (
-                  <button
-                    key={side}
-                    type="button"
-                    onClick={() => setClassificationTeamSide(side)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      classificationTeamSide === side
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {side === 'home' ? game.homeTeamName : game.awayTeamName}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {groupedClassificationBreakdown.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400">
-                Keine Würfe mit Wurf-Klassifizierungen für die aktuellen Filter gefunden.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                      <th className="py-2.5 px-3">Merkmal</th>
-                      <th className="py-2.5 px-3 text-right font-mono">Verteilung</th>
-                      <th className="py-2.5 px-3 text-right font-mono">FG</th>
-                      <th className="py-2.5 px-3 text-right font-mono">FG%</th>
-                      <th className="py-2.5 px-3 text-right font-mono">2PT</th>
-                      <th className="py-2.5 px-3 text-right font-mono">3PT</th>
-                      <th className="py-2.5 px-3 text-right font-mono">PTS</th>
-                      <th className="py-2.5 px-3 text-right font-mono">TSA</th>
-                      <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                        PKT/TSA
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70 text-xs">
-                    {groupedClassificationBreakdown.map((grp) => (
-                      <React.Fragment key={grp.group}>
-                        <tr className="bg-slate-950/80 border-t border-slate-800/90">
-                          <td
-                            colSpan={9}
-                            className="py-2 px-3 text-xs font-semibold text-slate-200"
-                          >
-                            <span>{grp.group}</span>
-                            <span className="text-slate-500 font-normal ml-2">
-                              · {grp.rows.length}{' '}
-                              {grp.rows.length === 1 ? 'Merkmal' : 'Merkmale'}
-                              {grp.totalFga > 0 && ` · ${grp.totalFga} ${grp.totalFga === 1 ? 'Wurf' : 'Würfe'}`}
-                            </span>
-                          </td>
-                        </tr>
-                        {grp.rows.map((row) => {
-                          const pct =
-                            row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
-                          return (
-                            <tr key={row.label} className="hover:bg-slate-800/35">
-                              <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
-                                <span
-                                  className={`inline-flex items-center gap-2 ${
-                                    row.isUnclassified
-                                      ? 'italic text-slate-400 font-normal'
-                                      : 'font-medium text-slate-100'
-                                  }`}
-                                >
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{
-                                      backgroundColor: row.color,
-                                    }}
-                                  />
-                                  {row.label}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                                <div className="inline-flex items-center gap-2 justify-end">
-                                  <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                                    <div
-                                      className="h-full rounded-full transition-all"
-                                      style={{
-                                        width: `${Math.min(100, Math.max(0, Math.round(row.sharePct)))}%`,
-                                        backgroundColor: row.color,
-                                      }}
-                                    />
-                                  </div>
-                                  <span className="font-semibold text-slate-200 w-12 text-right">
-                                    {row.sharePct.toFixed(1)}%
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
-                                {row.fgm}/{row.fga}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                                {pct}%
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                                {row.fg2m}/{row.fg2a}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                                {row.fg3m}/{row.fg3a}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-white">
-                                {row.pts}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
-                                {row.tsa.toFixed(1)}
-                              </td>
-                              <td
-                                className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
-                                style={
-                                  row.ptsPerTsa !== null
-                                    ? {
-                                        color: getPtsPerTsaColor(
-                                          row.ptsPerTsa,
-                                          settings.ptsPerTsaThresholds,
-                                          settings.ptsPerTsaColors
-                                        ),
-                                      }
-                                    : undefined
-                                }
-                              >
-                                {formatPtsPerTsa(row.ptsPerTsa)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </React.Fragment>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
         )}
       </div>
 
@@ -1526,7 +1558,7 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             <h2 className="text-base font-semibold font-display text-slate-100">
               {game.manualBoxScore
                 ? 'Box Score (Direkt gepflegt)'
-                : 'Box Score (Klick auf Spieler oder Wert springt zu den Clips)'}
+                : 'Box Score (Klick auf Spieler oder Wert öffnet die Clips)'}
             </h2>
             {game.manualBoxScore && (
               <span className="px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/35 text-[11px] font-medium text-orange-300">
@@ -1660,53 +1692,407 @@ export const GameWorkspace: React.FC<GameWorkspaceProps> = ({
             onCancel={() => setEditingManualBoxScore(false)}
           />
         ) : (
-          <div className="space-y-4">
-            <BoxScoreTable
-              teamName={game.homeTeamName}
-              teamColor={game.homeTeamColor}
-              trackingMode={game.homeTrackingMode}
-              rows={homeBox.rows}
-              totals={homeBox.totals}
-              opponentTotals={awayBox.totals}
-              customStats={customStats}
-              tsaThresholds={settings.ptsPerTsaThresholds}
-              tsaColors={settings.ptsPerTsaColors}
-              manualMode={Boolean(game.manualBoxScore)}
-              statMode={boxStatMode}
-              onFilterByPlayer={
-                events.length > 0 ? handleBoxScoreFilter : undefined
-              }
-            />
-            <BoxScoreTable
-              teamName={game.awayTeamName}
-              teamColor={game.awayTeamColor}
-              trackingMode={game.awayTrackingMode}
-              rows={awayBox.rows}
-              totals={awayBox.totals}
-              opponentTotals={homeBox.totals}
-              customStats={customStats}
-              tsaThresholds={settings.ptsPerTsaThresholds}
-              tsaColors={settings.ptsPerTsaColors}
-              manualMode={Boolean(game.manualBoxScore)}
-              statMode={boxStatMode}
-              onFilterByPlayer={
-                events.length > 0 ? handleBoxScoreFilter : undefined
-              }
-            />
-          </div>
+          (() => {
+            const homeHasPlayers = homeBox.rows.some((r) => !r.isTeamRow);
+            const awayHasPlayers = awayBox.rows.some((r) => !r.isTeamRow);
+            const filterHandler =
+              game.youtubeVideoId && events.length > 0 ? handleBoxScoreFilter : undefined;
+
+            if (!awayHasPlayers) {
+              return (
+                <BoxScoreTable
+                  teamName={game.homeTeamName}
+                  teamColor={game.homeTeamColor}
+                  teamSide="home"
+                  trackingMode={game.homeTrackingMode}
+                  rows={homeBox.rows}
+                  totals={homeBox.totals}
+                  opponentTotals={awayBox.totals}
+                  opponentComparison={{
+                    teamName: game.awayTeamName,
+                    teamColor: game.awayTeamColor,
+                    teamSide: 'away',
+                    totals: awayBox.totals,
+                  }}
+                  customStats={customStats}
+                  tsaThresholds={settings.ptsPerTsaThresholds}
+                  tsaColors={settings.ptsPerTsaColors}
+                  manualMode={Boolean(game.manualBoxScore)}
+                  statMode={boxStatMode}
+                  onFilterByPlayer={filterHandler}
+                />
+              );
+            }
+
+            if (!homeHasPlayers) {
+              return (
+                <BoxScoreTable
+                  teamName={game.awayTeamName}
+                  teamColor={game.awayTeamColor}
+                  teamSide="away"
+                  trackingMode={game.awayTrackingMode}
+                  rows={awayBox.rows}
+                  totals={awayBox.totals}
+                  opponentTotals={homeBox.totals}
+                  opponentComparison={{
+                    teamName: game.homeTeamName,
+                    teamColor: game.homeTeamColor,
+                    teamSide: 'home',
+                    totals: homeBox.totals,
+                  }}
+                  customStats={customStats}
+                  tsaThresholds={settings.ptsPerTsaThresholds}
+                  tsaColors={settings.ptsPerTsaColors}
+                  manualMode={Boolean(game.manualBoxScore)}
+                  statMode={boxStatMode}
+                  onFilterByPlayer={filterHandler}
+                />
+              );
+            }
+
+            return (
+              <div className="space-y-4">
+                <BoxScoreTable
+                  teamName={game.homeTeamName}
+                  teamColor={game.homeTeamColor}
+                  teamSide="home"
+                  trackingMode={game.homeTrackingMode}
+                  rows={homeBox.rows}
+                  totals={homeBox.totals}
+                  opponentTotals={awayBox.totals}
+                  customStats={customStats}
+                  tsaThresholds={settings.ptsPerTsaThresholds}
+                  tsaColors={settings.ptsPerTsaColors}
+                  manualMode={Boolean(game.manualBoxScore)}
+                  statMode={boxStatMode}
+                  onFilterByPlayer={filterHandler}
+                />
+                <BoxScoreTable
+                  teamName={game.awayTeamName}
+                  teamColor={game.awayTeamColor}
+                  teamSide="away"
+                  trackingMode={game.awayTrackingMode}
+                  rows={awayBox.rows}
+                  totals={awayBox.totals}
+                  opponentTotals={homeBox.totals}
+                  customStats={customStats}
+                  tsaThresholds={settings.ptsPerTsaThresholds}
+                  tsaColors={settings.ptsPerTsaColors}
+                  manualMode={Boolean(game.manualBoxScore)}
+                  statMode={boxStatMode}
+                  onFilterByPlayer={filterHandler}
+                />
+              </div>
+            );
+          })()
         )}
       </div>
 
-      {/* Playbook Evaluation Section */}
-      <PlaybookStatsPanel
-        events={events}
-        showTeamToggle
-        homeTeamName={game.homeTeamName}
-        awayTeamName={game.awayTeamName}
-        selectedPlayFilter={filter.tag}
-        tsaThresholds={settings.ptsPerTsaThresholds}
-        tsaColors={settings.ptsPerTsaColors}
-        onSelectPlay={handleSelectPlay}
+      {/* Unified Playbook & Shot Classification Section */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold font-display text-slate-100">
+              Spielzug- &amp; Wurf-Auswertung
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Taktische Auswertung nach Spielzügen und Wurf-Klassifizierungen für das gewählte Team.
+            </p>
+          </div>
+          <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+            {(['home', 'away'] as const).map((side) => (
+              <button
+                key={side}
+                type="button"
+                onClick={() => setTacticalTeamSide(side)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  tacticalTeamSide === side
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    backgroundColor:
+                      side === 'home' ? game.homeTeamColor : game.awayTeamColor,
+                  }}
+                />
+                <span>{side === 'home' ? game.homeTeamName : game.awayTeamName}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <PlaybookStatsPanel
+          events={events}
+          embedded
+          teamSide={tacticalTeamSide}
+          title="Spielzug-Auswertung"
+          subtitle="Auswertung aller getaggten Spielzüge nach Erfolgsquote, Punkten pro Ausführung (PPP) und Wurfquoten."
+          tsaThresholds={settings.ptsPerTsaThresholds}
+          tsaColors={settings.ptsPerTsaColors}
+          onSelectPlay={game.youtubeVideoId ? handleOpenPlayClips : undefined}
+          onOpenPlayClips={game.youtubeVideoId ? handleOpenPlayClips : undefined}
+        />
+
+        <div className="border-t border-slate-800">
+          <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/30 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold font-display text-slate-100">
+                Wurf-Analyse nach Klassifizierung
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Verteilung, Trefferquoten und Effizienz (PKT/TSA) innerhalb jeder Merkmalsgruppe.
+              </p>
+            </div>
+          </div>
+
+          {groupedClassificationBreakdown.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Keine Würfe für die Klassifizierungs-Auswertung bei{' '}
+              {tacticalTeamSide === 'home' ? game.homeTeamName : game.awayTeamName} vorhanden.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
+                    <th className="py-2.5 px-3">Merkmal</th>
+                    <th className="py-2.5 px-3 text-right font-mono">Verteilung</th>
+                    <th className="py-2.5 px-3 text-right font-mono">FG</th>
+                    <th className="py-2.5 px-3 text-right font-mono">FG%</th>
+                    <th className="py-2.5 px-3 text-right font-mono">2PT</th>
+                    <th className="py-2.5 px-3 text-right font-mono">3PT</th>
+                    <th className="py-2.5 px-3 text-right font-mono">PTS</th>
+                    <th className="py-2.5 px-3 text-right font-mono">TSA</th>
+                    <th className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                      PKT/TSA
+                    </th>
+                    {game.youtubeVideoId && (
+                      <th className="py-2.5 px-3 text-right">Clips</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-xs">
+                  {groupedClassificationBreakdown.map((grp) => (
+                    <React.Fragment key={grp.group}>
+                      <tr className="bg-slate-950/80 border-t border-slate-800/90">
+                        <td
+                          colSpan={game.youtubeVideoId ? 10 : 9}
+                          className="py-2 px-3 text-xs font-semibold text-slate-200"
+                        >
+                          <span>{grp.group}</span>
+                          <span className="text-slate-500 font-normal ml-2">
+                            · {grp.rows.length}{' '}
+                            {grp.rows.length === 1 ? 'Merkmal' : 'Merkmale'}
+                            {grp.totalFga > 0 &&
+                              ` · ${grp.totalFga} ${grp.totalFga === 1 ? 'Wurf' : 'Würfe'}`}
+                          </span>
+                        </td>
+                      </tr>
+                      {grp.rows.map((row) => {
+                        const pct =
+                          row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
+                        const activeTeamName =
+                          tacticalTeamSide === 'home'
+                            ? game.homeTeamName
+                            : game.awayTeamName;
+
+                        const handleOpenClassClips = () => {
+                          if (!game.youtubeVideoId) return;
+                          const groupLabels = new Set<string>(
+                            shotClassifications
+                              .filter(
+                                (sc) =>
+                                  (sc.group.trim() || 'Allgemein') === grp.group
+                              )
+                              .map((sc) => sc.label.trim())
+                          );
+                          grp.rows.forEach((r) => {
+                            if (!r.isUnclassified) groupLabels.add(r.label.trim());
+                          });
+
+                          const matching = row.isUnclassified
+                            ? classificationEvents.filter(
+                                (ev) =>
+                                  !(ev.shotClassifications || []).some((l) =>
+                                    groupLabels.has(l.trim())
+                                  )
+                              )
+                            : classificationEvents.filter((ev) =>
+                                (ev.shotClassifications || []).includes(row.label)
+                              );
+                          openClipsForEvents(
+                            row.isUnclassified
+                              ? `${grp.group}: Keine Angabe`
+                              : `Wurf-Klassifizierung: ${row.label}`,
+                            (n) =>
+                              `${n} ${
+                                n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
+                              } · ${activeTeamName}`,
+                            matching
+                          );
+                        };
+
+                        return (
+                          <tr
+                            key={row.label}
+                            onClick={game.youtubeVideoId ? handleOpenClassClips : undefined}
+                            className={`hover:bg-slate-800/35 ${
+                              game.youtubeVideoId ? 'cursor-pointer' : ''
+                            }`}
+                          >
+                            <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-2 ${
+                                  row.isUnclassified
+                                    ? 'italic text-slate-400 font-normal'
+                                    : 'font-medium text-slate-100'
+                                }`}
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: row.color,
+                                  }}
+                                />
+                                {row.label}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              <div className="inline-flex items-center gap-2 justify-end">
+                                <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full transition-all"
+                                    style={{
+                                      width: `${Math.min(
+                                        100,
+                                        Math.max(0, Math.round(row.sharePct))
+                                      )}%`,
+                                      backgroundColor: row.color,
+                                    }}
+                                  />
+                                </div>
+                                <span className="font-semibold text-slate-200 w-12 text-right">
+                                  {row.sharePct.toFixed(1)}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
+                              {row.fgm}/{row.fga}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                              {pct}%
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                              {row.fg2a > 0
+                                ? `${row.fg2m}/${row.fg2a} (${formatPct(row.fg2m, row.fg2a)})`
+                                : '–'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                              {row.fg3a > 0
+                                ? `${row.fg3m}/${row.fg3a} (${formatPct(row.fg3m, row.fg3a)})`
+                                : '–'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-white">
+                              {row.pts}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                              {formatTsa(row.tsa)}
+                            </td>
+                            <td
+                              className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-500"
+                              style={
+                                row.ptsPerTsa !== null
+                                  ? {
+                                      color: getPtsPerTsaColor(
+                                        row.ptsPerTsa,
+                                        settings.ptsPerTsaThresholds,
+                                        settings.ptsPerTsaColors
+                                      ),
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {formatPtsPerTsa(row.ptsPerTsa)}
+                            </td>
+                            {game.youtubeVideoId && (
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenClassClips();
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
+                                >
+                                  <Play className="w-3 h-3 fill-current" />
+                                  <span>Clips</span>
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <SeasonClipModal
+        isOpen={Boolean(clipModal)}
+        title={clipModal?.title || ''}
+        subtitle={clipModal?.subtitle}
+        clips={clipModal?.clips || []}
+        initialIndex={clipModal?.initialIndex || 0}
+        playersById={playersById}
+        defaultPreRollSec={preRollSec}
+        isAdmin={isAdmin}
+        customStats={customStats}
+        shotClassifications={shotClassifications}
+        playTags={settings.playTags}
+        turnoverReasons={settings.turnoverReasons}
+        onUpdateEvent={async (_gameId, eventId, updates) => {
+          await onUpdateEvent(eventId, updates);
+          setClipModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  clips: prev.clips.map((c) => ({
+                    ...c,
+                    event: c.event.id === eventId ? { ...c.event, ...updates } : c.event,
+                    relatedEvents: c.relatedEvents?.map((r) =>
+                      r.id === eventId ? { ...r, ...updates } : r
+                    ),
+                  })),
+                }
+              : null
+          );
+        }}
+        onDeleteEvent={async (_gameId, eventId) => {
+          await onDeleteEvent(eventId);
+          setClipModal((prev) => {
+            if (!prev) return null;
+            const nextClips = prev.clips
+              .filter((c) => c.event.id !== eventId)
+              .map((c) => ({
+                ...c,
+                relatedEvents: c.relatedEvents?.filter((r) => r.id !== eventId),
+              }));
+            return nextClips.length > 0 ? { ...prev, clips: nextClips } : null;
+          });
+        }}
+        onClose={() => setClipModal(null)}
+        onOpenInGame={(_, timestampSec, eventId) => {
+          setClipModal(null);
+          setActiveEventId(eventId);
+          playerRef.current?.seekTo(Math.max(0, timestampSec - preRollSec), true);
+        }}
       />
     </div>
   );

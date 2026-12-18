@@ -87,12 +87,16 @@ export const ShotChart: React.FC<ShotChartProps> = React.memo(({
 
   return (
     <div className="space-y-3">
-      <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-slate-900">
+      <div
+        className={`relative mx-auto w-full rounded-xl overflow-hidden border border-slate-800 bg-slate-900 ${
+          compact ? 'max-w-[400px]' : 'max-w-[460px]'
+        }`}
+      >
         <svg
           ref={svgRef}
           viewBox="0 0 150 140"
           onClick={handleSvgClick}
-          className={`w-full h-auto block select-none ${
+          className={`w-full h-auto max-h-[430px] block select-none ${
             interactive ? 'cursor-crosshair' : 'cursor-default'
           }`}
           role="img"
@@ -301,7 +305,9 @@ export const ShotChart: React.FC<ShotChartProps> = React.memo(({
         </div>
         {interactive && (
           <span className="text-slate-400">
-            Klick aufs Feld = Wurfposition erfassen · Marker = Video-Sprung
+            {onSelectShotEvent
+              ? 'Klick aufs Feld = Wurfposition erfassen · Marker = Clips öffnen'
+              : 'Klick aufs Feld = Wurfposition erfassen'}
           </span>
         )}
       </div>

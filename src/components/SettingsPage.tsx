@@ -650,27 +650,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>Tag hinzufügen</span>
             </button>
-
-            <div className="pt-2 border-t border-slate-800 space-y-2">
-              <button
-                type="button"
-                disabled={savingTags}
-                onClick={handleMergeDefaultTags}
-                className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-orange-400" />
-                <span>Standard-Tags ergänzen</span>
-              </button>
-              <button
-                type="button"
-                disabled={savingTags}
-                onClick={() => persistTags([...DEFAULT_PLAY_TAGS])}
-                className="w-full py-2 px-3 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 text-xs inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Auf Standard zurücksetzen</span>
-              </button>
-            </div>
           </form>
 
           <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">

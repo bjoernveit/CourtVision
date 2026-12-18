@@ -226,9 +226,6 @@ export const TsaThresholdLegendBar: React.FC<TsaThresholdLegendBarProps> = ({
     <>
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 border border-slate-800/80 rounded-xl px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="text-slate-400 font-medium">
-            PKT/TSA (Punkte pro FGA + 0,44×FTA):
-          </span>
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono tabular-nums text-[11px]">
             {ranges.map((label, idx) => (
               <span key={idx} className="inline-flex items-center gap-1.5 text-slate-300">

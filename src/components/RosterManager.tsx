@@ -6,7 +6,6 @@ import type {
   Player,
   PlayerAccessGrant,
   PlayerAccessStatus,
-  PlayerPosition,
   ShotClassification,
   Team,
   WorkspaceRole,
@@ -26,7 +25,6 @@ interface RosterManagerProps {
     id?: string;
     name: string;
     jerseyNumber: string;
-    position: PlayerPosition;
     heightCm: number;
     notes: string;
     isActive: boolean;
@@ -79,8 +77,6 @@ interface RosterManagerProps {
   onOpenPlayer?: (playerId: string) => void;
 }
 
-const POSITIONS: PlayerPosition[] = ['PG', 'SG', 'SF', 'PF', 'C', 'G', 'F', ''];
-
 export const RosterManager: React.FC<RosterManagerProps> = ({
   players,
   teams,
@@ -112,7 +108,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
   const [editingPlayerId, setEditingPlayerId] = useState<string | undefined>(undefined);
   const [pName, setPName] = useState('');
   const [pJersey, setPJersey] = useState('');
-  const [pPos, setPPos] = useState<PlayerPosition>('PG');
   const [pHeight, setPHeight] = useState<string>('');
   const [pNotes, setPNotes] = useState('');
   const [pActive, setPActive] = useState(true);
@@ -177,7 +172,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
     setEditingPlayerId(undefined);
     setPName('');
     setPJersey('');
-    setPPos('PG');
     setPHeight('');
     setPNotes('');
     setPActive(true);
@@ -225,7 +219,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
       id: editingPlayerId,
       name: pName.trim(),
       jerseyNumber: pJersey.trim(),
-      position: pPos,
       heightCm: Number(pHeight) || 0,
       notes: pNotes.trim(),
       isActive: pActive,
@@ -423,7 +416,7 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Trikot-Nr.</label>
                 <input
@@ -434,20 +427,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                   maxLength={6}
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-orange-500"
                 />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Position</label>
-                <select
-                  value={pPos}
-                  onChange={(e) => setPPos(e.target.value as PlayerPosition)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-2 text-xs text-slate-100 focus:outline-none focus:border-orange-500"
-                >
-                  {POSITIONS.map((pos) => (
-                    <option key={pos || 'none'} value={pos}>
-                      {pos || '–'}
-                    </option>
-                  ))}
-                </select>
               </div>
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Größe (cm)</label>
@@ -512,7 +491,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                   <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] text-slate-400">
                     <th className="py-2.5 px-3 font-mono">#</th>
                     <th className="py-2.5 px-3">Name</th>
-                    <th className="py-2.5 px-3">Pos</th>
                     <th className="py-2.5 px-3 text-right font-mono">Größe</th>
                     <th className="py-2.5 px-3">Teams</th>
                     <th className="py-2.5 px-3 text-right">Aktionen</th>
@@ -521,7 +499,7 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                 <tbody className="divide-y divide-slate-800/70">
                   {players.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-xs text-slate-500">
+                      <td colSpan={5} className="py-10 text-center text-xs text-slate-500">
                         Noch keine Spieler erfasst. Lege links deinen ersten Spieler an.
                       </td>
                     </tr>
@@ -561,9 +539,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                               </>
                             )}
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-slate-300">
-                            {p.position || '–'}
-                          </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
                             {p.heightCm > 0 ? `${p.heightCm} cm` : '–'}
                           </td>
@@ -589,7 +564,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                                 setEditingPlayerId(p.id);
                                 setPName(p.name);
                                 setPJersey(p.jerseyNumber);
-                                setPPos(p.position);
                                 setPHeight(p.heightCm ? String(p.heightCm) : '');
                                 setPNotes(p.notes);
                                 setPActive(p.isActive);
@@ -717,9 +691,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                           </span>
                           <span className="truncate">{p.name}</span>
                         </div>
-                        <span className="text-[11px] font-mono text-slate-500">
-                          {p.position}
-                        </span>
                       </label>
                     );
                   })

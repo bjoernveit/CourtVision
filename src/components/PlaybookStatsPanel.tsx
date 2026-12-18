@@ -21,6 +21,9 @@ interface PlaybookStatsPanelProps {
   homeTeamName?: string;
   awayTeamName?: string;
   showTeamToggle?: boolean;
+  teamSide?: 'home' | 'away';
+  onTeamSideChange?: (side: 'home' | 'away') => void;
+  embedded?: boolean;
   selectedPlayFilter?: string;
   tsaThresholds?: [number, number, number];
   tsaColors?: [string, string, string, string];
@@ -52,13 +55,23 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
     homeTeamName,
     awayTeamName,
     showTeamToggle = false,
+    teamSide,
+    onTeamSideChange,
+    embedded = false,
     selectedPlayFilter = '',
     tsaThresholds = DEFAULT_PTS_PER_TSA_THRESHOLDS,
     tsaColors = DEFAULT_PTS_PER_TSA_COLORS,
     onSelectPlay,
     onOpenPlayClips,
   }) => {
-    const [teamFilter, setTeamFilter] = useState<'all' | 'home' | 'away'>('all');
+    const [internalTeamFilter, setInternalTeamFilter] = useState<'home' | 'away'>('home');
+    const teamFilter: 'home' | 'away' = teamSide ?? internalTeamFilter;
+    const handleTeamFilterChange = (side: 'home' | 'away') => {
+      onTeamSideChange?.(side);
+      if (teamSide === undefined) {
+        setInternalTeamFilter(side);
+      }
+    };
     const [sortKey, setSortKey] = useState<SortKey>('evaluatedRuns');
     const [sortDir, setSortDir] = useState<SortDir>('desc');
 
@@ -77,9 +90,9 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
     };
 
     const scopedEvents = useMemo(() => {
-      if (!showTeamToggle || teamFilter === 'all') return events;
+      if (!showTeamToggle && teamSide === undefined) return events;
       return events.filter((ev) => ev.teamSide === teamFilter);
-    }, [events, showTeamToggle, teamFilter]);
+    }, [events, showTeamToggle, teamSide, teamFilter]);
 
     const rows = useMemo(() => {
       const base = computePlaybookStats(scopedEvents);
@@ -153,10 +166,24 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
     }, [rows]);
 
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div
+        className={
+          embedded
+            ? 'overflow-hidden'
+            : 'bg-slate-900 border border-slate-800 rounded-xl overflow-hidden'
+        }
+      >
+        <div
+          className={`px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 ${
+            embedded ? 'bg-slate-950/30' : ''
+          }`}
+        >
           <div>
-            <h2 className="text-sm font-semibold font-display text-slate-100">{title}</h2>
+            {embedded ? (
+              <h3 className="text-sm font-semibold font-display text-slate-100">{title}</h3>
+            ) : (
+              <h2 className="text-sm font-semibold font-display text-slate-100">{title}</h2>
+            )}
             <p className="text-xs text-slate-400 mt-0.5">{subtitle}</p>
           </div>
 
@@ -165,7 +192,6 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
               <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                 {(
                   [
-                    { id: 'all', label: 'Beide' },
                     { id: 'home', label: homeTeamName },
                     { id: 'away', label: awayTeamName },
                   ] as const
@@ -173,7 +199,7 @@ export const PlaybookStatsPanel: React.FC<PlaybookStatsPanelProps> = React.memo(
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setTeamFilter(item.id)}
+                    onClick={() => handleTeamFilterChange(item.id)}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       teamFilter === item.id
                         ? 'bg-slate-800 text-white'

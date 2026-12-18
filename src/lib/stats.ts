@@ -276,9 +276,7 @@ export function manualEntryToBoxScoreRow(
     jerseyNumber: entry.isTeamRow
       ? entry.jerseyNumber || 'TM'
       : livePlayer?.jerseyNumber || entry.jerseyNumber || '–',
-    position: entry.isTeamRow
-      ? entry.position || ''
-      : livePlayer?.position || entry.position || '–',
+    position: '',
     isTeamRow: entry.isTeamRow,
     minutesSec: entry.isTeamRow ? 0 : clampMinutesSec(entry.minutesSec),
     plusMinus: entry.isTeamRow ? 0 : clampPlusMinus(entry.plusMinus),
@@ -435,7 +433,7 @@ export function computeBoxScore(
   for (const pid of rosterIds) {
     const p = playersById.get(pid);
     if (p) {
-      const r = createEmptyRow(pid, pid, p.name, p.jerseyNumber || '–', p.position || '–', false);
+      const r = createEmptyRow(pid, pid, p.name, p.jerseyNumber || '–', '', false);
       applyTimelineOfficial(r);
       rowMap.set(pid, r);
     }
@@ -467,7 +465,7 @@ export function computeBoxScore(
           ev.playerId,
           p?.name || 'Unbekannter Spieler',
           p?.jerseyNumber || '–',
-          p?.position || '–',
+          '',
           false
         );
         applyTimelineOfficial(row);
@@ -1999,7 +1997,7 @@ export function computeMultiGameAnalytics(
         playerId,
         name: p?.name || 'Unbekannt',
         jerseyNumber: p?.jerseyNumber || '–',
-        position: p?.position || '–',
+        position: '',
         gamesPlayed: agg.gamesSet.size,
         minutesSecTotal: agg.minutesSecTotal,
         minutesSecAvg:
@@ -2384,7 +2382,7 @@ export function computePlayerProfileAnalytics(
           playerId,
           player?.name || 'Unbekannt',
           player?.jerseyNumber || '–',
-          player?.position || '–',
+          '',
           false
         );
         const officialEntry = game.timelineOfficialStats?.[side]?.[playerId];

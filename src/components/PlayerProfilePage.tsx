@@ -37,7 +37,11 @@ import {
 } from '../lib/validation';
 import { ShotChart } from './ShotChart';
 import { PlaybookStatsPanel } from './PlaybookStatsPanel';
-import { SeasonClipModal, type SeasonClipItem } from './SeasonClipModal';
+import {
+  SeasonClipModal,
+  type ClipEventUpdates,
+  type SeasonClipItem,
+} from './SeasonClipModal';
 
 interface PlayerProfilePageProps {
   players: Player[];
@@ -59,6 +63,15 @@ interface PlayerProfilePageProps {
   onBack?: () => void;
   backLabel?: string;
   onOpenRoster?: () => void;
+  isAdmin?: boolean;
+  playTags?: string[];
+  turnoverReasons?: string[];
+  onUpdateEvent?: (
+    gameId: string,
+    eventId: string,
+    updates: ClipEventUpdates
+  ) => Promise<void>;
+  onDeleteEvent?: (gameId: string, eventId: string) => Promise<void>;
   onOpenGame: (
     gameId: string,
     focus?: { timestampSec?: number; eventId?: string }
@@ -113,6 +126,11 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
   onBack,
   backLabel,
   onOpenRoster,
+  isAdmin = false,
+  playTags = [],
+  turnoverReasons = [],
+  onUpdateEvent,
+  onDeleteEvent,
   onOpenGame,
 }) => {
   const [metric, setMetric] = useState<PlayerTrendMetric>('pts');
@@ -395,25 +413,81 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
   };
 
   const openGamePlayerClips = useCallback(
-    (game: Game, eventTypes?: EventType[]) => {
+    (
+      game: Game,
+      eventTypes?: EventType[],
+      options?: { customStatId?: string; statLabel?: string }
+    ) => {
       const matching = playerEvents.filter((ev) => {
         if (ev.gameId !== game.id) return false;
         if (eventTypes && eventTypes.length > 0 && !eventTypes.includes(ev.eventType)) {
           return false;
         }
+        if (options?.customStatId && ev.customStatId !== options.customStatId) {
+          return false;
+        }
         return true;
       });
-      if (matching.length === 0) return;
+      if (matching.length === 0) return false;
       const actorTitle = player
         ? `#${player.jerseyNumber || '–'} ${player.name}`
         : 'Spieler';
       openClipsForEvents(
-        `${actorTitle} · ${game.title}`,
+        options?.statLabel
+          ? `${actorTitle} · ${options.statLabel} (${game.title})`
+          : `${actorTitle} · ${game.title}`,
         (n) => `${n} ${n === 1 ? 'Clip' : 'Clips'} am ${game.date}`,
         matching
       );
+      return true;
     },
     [playerEvents, player, openClipsForEvents]
+  );
+
+  const openTrendPointClips = useCallback(
+    (gameId: string) => {
+      const game = gamesById.get(gameId);
+      if (!game || !game.youtubeVideoId) {
+        onOpenGame(gameId);
+        return;
+      }
+      const metricEventTypes: Record<PlayerTrendMetric, EventType[] | undefined> = {
+        pts: ['shot_made_2', 'shot_made_3', 'ft_made'],
+        ptsPerTsa: [
+          'shot_made_2',
+          'shot_miss_2',
+          'shot_made_3',
+          'shot_miss_3',
+          'ft_made',
+          'ft_miss',
+        ],
+        tsa: [
+          'shot_made_2',
+          'shot_miss_2',
+          'shot_made_3',
+          'shot_miss_3',
+          'ft_made',
+          'ft_miss',
+        ],
+        pir: undefined,
+        fgPct: ['shot_made_2', 'shot_miss_2', 'shot_made_3', 'shot_miss_3'],
+        fg3Pct: ['shot_made_3', 'shot_miss_3'],
+        reb: ['rebound_off', 'rebound_def'],
+        ast: ['assist'],
+        tov: ['turnover'],
+      };
+      const metricLabel =
+        TREND_OPTIONS.find((m) => m.key === metric)?.shortLabel || 'Clips';
+      const types = metricEventTypes[metric];
+      const opened = openGamePlayerClips(game, types, { statLabel: metricLabel });
+      if (!opened && types) {
+        const fallbackOpened = openGamePlayerClips(game);
+        if (!fallbackOpened) onOpenGame(gameId);
+      } else if (!opened) {
+        onOpenGame(gameId);
+      }
+    },
+    [gamesById, metric, openGamePlayerClips, onOpenGame]
   );
 
   const trendSeries = useMemo(() => {
@@ -722,14 +796,12 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
 
           {player && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
-              <span>Position: {player.position || '–'}</span>
               {player.heightCm > 0 && (
                 <>
-                  <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">{player.heightCm} cm</span>
+                  <span aria-hidden="true">·</span>
                 </>
               )}
-              <span aria-hidden="true">·</span>
               <span>
                 {assignedTeams.length > 0
                   ? assignedTeams.map((t) => t.name).join(', ')
@@ -781,7 +853,6 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
             {players.map((p) => (
               <option key={p.id} value={p.id}>
                 #{p.jerseyNumber || '–'} {p.name}
-                {p.position ? ` (${p.position})` : ''}
               </option>
             ))}
           </select>
@@ -1034,12 +1105,12 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                     return (
                       <g
                         key={pt.tp.gameId}
-                        onClick={() => onOpenGame(pt.tp.gameId)}
+                        onClick={() => openTrendPointClips(pt.tp.gameId)}
                         className="cursor-pointer group"
                       >
                         <title>{`${pt.tp.date} vs. ${pt.tp.oppTeamName}: ${formattedVal}${
                           activeMetricMeta.unit === '%' ? '' : ` ${activeMetricMeta.unit}`
-                        }`}</title>
+                        } (Klick = Clips öffnen)`}</title>
                         <circle
                           cx={pt.x}
                           cy={pt.y}
@@ -1075,7 +1146,7 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                 </svg>
               </div>
               <p className="text-[11px] text-slate-500">
-                Klick auf einen Datenpunkt öffnet das jeweilige Spiel in der Video-Analyse.
+                Klick auf einen Datenpunkt öffnet die zugehörigen Video-Clips.
               </p>
             </div>
 
@@ -1255,8 +1326,25 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                       const matchingClips = playerEvents.filter((ev) =>
                         row.types.includes(ev.eventType)
                       );
+                      const hasPlayableClips = matchingClips.some((ev) =>
+                        Boolean(gamesById.get(ev.gameId)?.youtubeVideoId)
+                      );
+                      const openRowClips = () => {
+                        if (!hasPlayableClips) return;
+                        openClipsForEvents(
+                          `${player?.name || 'Spieler'} · ${row.label}`,
+                          (n) => `${n} Aktionen`,
+                          matchingClips
+                        );
+                      };
                       return (
-                        <tr key={row.label} className="hover:bg-slate-800/35">
+                        <tr
+                          key={row.label}
+                          onClick={hasPlayableClips ? openRowClips : undefined}
+                          className={`hover:bg-slate-800/35 ${
+                            hasPlayableClips ? 'cursor-pointer' : ''
+                          }`}
+                        >
                           <td className="py-2.5 px-3 font-medium text-slate-100 whitespace-nowrap">
                             {row.label}
                           </td>
@@ -1301,14 +1389,11 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                           <td className="py-2.5 px-3 text-right">
                             <button
                               type="button"
-                              disabled={matchingClips.length === 0}
-                              onClick={() =>
-                                openClipsForEvents(
-                                  `${player?.name || 'Spieler'} · ${row.label}`,
-                                  `${matchingClips.length} Aktionen`,
-                                  matchingClips
-                                )
-                              }
+                              disabled={!hasPlayableClips}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openRowClips();
+                              }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap disabled:opacity-40"
                             >
                               <Play className="w-3 h-3 fill-current" />
@@ -1323,88 +1408,6 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
               </div>
             </div>
 
-            {/* Quarter Splits */}
-            <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold font-display text-slate-100">
-                  Verteilung nach Vierteln
-                </h2>
-                <span className="text-xs text-slate-400">Summen über alle Spiele</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-medium text-slate-400">
-                      <th className="py-2.5 px-3 font-mono">Viertel</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">PTS</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">FG</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">FG%</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">3P</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">TSA</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap">
-                        PKT/TSA
-                      </th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">REB</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">AST</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">TOV</th>
-                      <th className="py-2.5 px-2.5 text-right font-mono">EFF</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70 text-xs font-mono tabular-nums">
-                    {quarterSplits.map((qs) => (
-                      <tr key={qs.quarter} className="hover:bg-slate-800/35">
-                        <td className="py-2.5 px-3 font-semibold text-slate-200">
-                          {qs.quarter}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-bold text-orange-400">
-                          {qs.pts}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-slate-300">
-                          {qs.fgm}-{qs.fga}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-slate-400">
-                          {formatPct(qs.fgm, qs.fga)}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-slate-300">
-                          {qs.fg3m}-{qs.fg3a}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-slate-300">
-                          {formatTsa(qs.tsa)}
-                        </td>
-                        <td
-                          className="py-2.5 px-2.5 text-right font-semibold text-slate-500"
-                          style={
-                            qs.ptsPerTsa !== null
-                              ? {
-                                  color: getPtsPerTsaColor(
-                                    qs.ptsPerTsa,
-                                    tsaThresholds,
-                                    tsaColors
-                                  ),
-                                }
-                              : undefined
-                          }
-                        >
-                          {formatPtsPerTsa(qs.ptsPerTsa)}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-slate-200">
-                          {qs.reb}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-slate-200">
-                          {qs.ast}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right text-rose-300">
-                          {qs.tov}
-                        </td>
-                        <td className="py-2.5 px-2.5 text-right font-medium text-emerald-400">
-                          {qs.pir}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
           </div>
 
           {/* Playbook Evaluation for Player */}
@@ -1475,8 +1478,43 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                             {grp.rows.map((row) => {
                               const pct =
                                 row.fga > 0 ? Math.round((row.fgm / row.fga) * 100) : 0;
+                              const openClassRowClips = () => {
+                                const groupLabels = new Set<string>(
+                                  shotClassifications
+                                    .filter((sc) => (sc.group.trim() || 'Allgemein') === grp.group)
+                                    .map((sc) => sc.label.trim())
+                                );
+                                grp.rows.forEach((r) => {
+                                  if (!r.isUnclassified) groupLabels.add(r.label.trim());
+                                });
+
+                                const matching = row.isUnclassified
+                                  ? allPlayerShotsForSplit.filter(
+                                      (ev) =>
+                                        !(ev.shotClassifications || []).some((l) =>
+                                          groupLabels.has(l.trim())
+                                        )
+                                    )
+                                  : allPlayerShotsForSplit.filter((ev) =>
+                                      (ev.shotClassifications || []).includes(row.label)
+                                    );
+                                openClipsForEvents(
+                                  row.isUnclassified
+                                    ? `${player?.name || 'Spieler'} · ${grp.group}: Keine Angabe`
+                                    : `${player?.name || 'Spieler'} · ${row.label}`,
+                                  (n) =>
+                                    `${n} ${
+                                      n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
+                                    }`,
+                                  matching
+                                );
+                              };
                               return (
-                                <tr key={row.label} className="hover:bg-slate-800/35">
+                                <tr
+                                  key={row.label}
+                                  onClick={openClassRowClips}
+                                  className="hover:bg-slate-800/35 cursor-pointer"
+                                >
                                   <td className="py-2.5 px-3 pl-5 whitespace-nowrap">
                                     <span
                                       className={`inline-flex items-center gap-2 ${
@@ -1561,39 +1599,9 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                                   <td className="py-2.5 px-3 text-right">
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        const groupLabels = new Set<string>(
-                                          shotClassifications
-                                            .filter((sc) => (sc.group.trim() || 'Allgemein') === grp.group)
-                                            .map((sc) => sc.label.trim())
-                                        );
-                                        grp.rows.forEach((r) => {
-                                          if (!r.isUnclassified) groupLabels.add(r.label.trim());
-                                        });
-
-                                        const matching = row.isUnclassified
-                                          ? allPlayerShotsForSplit.filter(
-                                              (ev) =>
-                                                !(ev.shotClassifications || []).some((l) =>
-                                                  groupLabels.has(l.trim())
-                                                )
-                                            )
-                                          : allPlayerShotsForSplit.filter(
-                                              (ev) =>
-                                                (ev.shotClassifications || []).includes(
-                                                  row.label
-                                                )
-                                            );
-                                        openClipsForEvents(
-                                          row.isUnclassified
-                                            ? `${player?.name || 'Spieler'} · ${grp.group}: Keine Angabe`
-                                            : `${player?.name || 'Spieler'} · ${row.label}`,
-                                          (n) =>
-                                            `${n} ${
-                                              n === 1 ? 'Wurf-Clip' : 'Wurf-Clips'
-                                            }`,
-                                          matching
-                                        );
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openClassRowClips();
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
                                     >
@@ -1636,8 +1644,19 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70 text-xs">
-                        {turnoverBreakdown.rows.map((row) => (
-                          <tr key={row.reason} className="hover:bg-slate-800/35">
+                        {turnoverBreakdown.rows.map((row) => {
+                          const openTovRowClips = () =>
+                            openClipsForEvents(
+                              `${player?.name || 'Spieler'} · Turnover: ${row.reason}`,
+                              `${row.count} Turnovers`,
+                              row.events
+                            );
+                          return (
+                          <tr
+                            key={row.reason}
+                            onClick={openTovRowClips}
+                            className="hover:bg-slate-800/35 cursor-pointer"
+                          >
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               <span
                                 className={`font-medium ${
@@ -1658,13 +1677,10 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                             <td className="py-2.5 px-3 text-right">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  openClipsForEvents(
-                                    `${player?.name || 'Spieler'} · Turnover: ${row.reason}`,
-                                    `${row.count} Turnovers`,
-                                    row.events
-                                  )
-                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openTovRowClips();
+                                }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] font-medium text-orange-300 transition-colors whitespace-nowrap"
                               >
                                 <Play className="w-3 h-3 fill-current" />
@@ -1672,7 +1688,8 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                               </button>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1828,7 +1845,31 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                         {logStatMode === 'advanced' ? (
                           <>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                              {formatTsa(r.tsa)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fga + r.fta === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                      'ft_made',
+                                      'ft_miss',
+                                    ],
+                                    { statLabel: 'TSA' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga + r.fta > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatTsa(r.tsa)}
+                              </button>
                             </td>
                             <td
                               className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
@@ -1844,56 +1885,254 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                                   : undefined
                               }
                             >
-                              {formatPtsPerTsa(r.ptsPerTsa)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fga + r.fta === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                      'ft_made',
+                                      'ft_miss',
+                                    ],
+                                    { statLabel: 'PKT/TSA' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga + r.fta > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatPtsPerTsa(r.ptsPerTsa)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                              {formatAdvancedPct(adv.threePAr)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fga === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    r.fg3a > 0
+                                      ? ['shot_made_3', 'shot_miss_3']
+                                      : ['shot_made_2', 'shot_miss_2', 'shot_made_3', 'shot_miss_3'],
+                                    { statLabel: '3PAr' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.threePAr)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-sky-300">
-                              {formatAdvancedPct(adv.astPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.ast === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['assist'], {
+                                    statLabel: 'Assists',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.ast > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.astPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-300">
-                              {formatAdvancedPct(adv.orbPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.oreb === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['rebound_off'], {
+                                    statLabel: 'Offensiv-Rebounds',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.oreb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.orbPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-blue-300">
-                              {formatAdvancedPct(adv.drbPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.dreb === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['rebound_def'], {
+                                    statLabel: 'Defensiv-Rebounds',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.dreb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.drbPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
-                              {formatAdvancedPct(adv.rebPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.reb === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    ['rebound_off', 'rebound_def'],
+                                    { statLabel: 'Rebounds' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.reb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.rebPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-violet-300">
-                              {formatAdvancedPct(adv.blkPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.blk === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['block'], {
+                                    statLabel: 'Blocks',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.blk > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.blkPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-cyan-300">
-                              {formatAdvancedPct(adv.stlPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.stl === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['steal'], {
+                                    statLabel: 'Steals',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.stl > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.stlPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
-                              {formatAdvancedPct(adv.tovPct)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.tov === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['turnover'], {
+                                    statLabel: 'Turnovers',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.tov > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.tovPct)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-emerald-300">
-                              {formatAdvancedPct(adv.usgPct)}
+                              <button
+                                type="button"
+                                disabled={
+                                  !log.game.youtubeVideoId || r.fga + r.fta + r.tov === 0
+                                }
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                      'ft_made',
+                                      'ft_miss',
+                                      'turnover',
+                                    ],
+                                    { statLabel: 'Usage' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga + r.fta + r.tov > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatAdvancedPct(adv.usgPct)}
+                              </button>
                             </td>
                           </>
                         ) : (
                           <>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-orange-400">
-                              {r.pts}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.pts === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    ['shot_made_2', 'shot_made_3', 'ft_made'],
+                                    { statLabel: 'Punkte' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.pts > 0
+                                    ? 'hover:text-orange-300 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.pts}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
                               <button
                                 type="button"
-                                disabled={r.fga === 0}
+                                disabled={!log.game.youtubeVideoId || r.fga === 0}
                                 onClick={() =>
-                                  openGamePlayerClips(log.game, [
-                                    'shot_made_2',
-                                    'shot_miss_2',
-                                    'shot_made_3',
-                                    'shot_miss_3',
-                                  ])
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                    ],
+                                    { statLabel: 'Feldwürfe (FG)' }
+                                  )
                                 }
                                 className={
-                                  r.fga > 0
-                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                  log.game.youtubeVideoId && r.fga > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
                                     : ''
                                 }
                               >
@@ -1901,21 +2140,44 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                               </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {formatPct(r.fgm, r.fga)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fga === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                    ],
+                                    { statLabel: 'Feldwürfe (FG)' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatPct(r.fgm, r.fga)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
                               <button
                                 type="button"
-                                disabled={r.fg3a === 0}
+                                disabled={!log.game.youtubeVideoId || r.fg3a === 0}
                                 onClick={() =>
-                                  openGamePlayerClips(log.game, [
-                                    'shot_made_3',
-                                    'shot_miss_3',
-                                  ])
+                                  openGamePlayerClips(
+                                    log.game,
+                                    ['shot_made_3', 'shot_miss_3'],
+                                    { statLabel: '3-Punkte-Würfe' }
+                                  )
                                 }
                                 className={
-                                  r.fg3a > 0
-                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                  log.game.youtubeVideoId && r.fg3a > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
                                     : ''
                                 }
                               >
@@ -1923,16 +2185,87 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                               </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {formatPct(r.fg3m, r.fg3a)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fg3a === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    ['shot_made_3', 'shot_miss_3'],
+                                    { statLabel: '3-Punkte-Würfe' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fg3a > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatPct(r.fg3m, r.fg3a)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
-                              {r.ftm}-{r.fta}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fta === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['ft_made', 'ft_miss'], {
+                                    statLabel: 'Freiwürfe (FT)',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fta > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.ftm}-{r.fta}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {formatPct(r.ftm, r.fta)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fta === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['ft_made', 'ft_miss'], {
+                                    statLabel: 'Freiwürfe (FT)',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fta > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatPct(r.ftm, r.fta)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                              {formatTsa(r.tsa)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fga + r.fta === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                      'ft_made',
+                                      'ft_miss',
+                                    ],
+                                    { statLabel: 'TSA' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga + r.fta > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatTsa(r.tsa)}
+                              </button>
                             </td>
                             <td
                               className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-500"
@@ -1948,27 +2281,82 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                                   : undefined
                               }
                             >
-                              {formatPtsPerTsa(r.ptsPerTsa)}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.fga + r.fta === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(
+                                    log.game,
+                                    [
+                                      'shot_made_2',
+                                      'shot_miss_2',
+                                      'shot_made_3',
+                                      'shot_miss_3',
+                                      'ft_made',
+                                      'ft_miss',
+                                    ],
+                                    { statLabel: 'PKT/TSA' }
+                                  )
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.fga + r.fta > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {formatPtsPerTsa(r.ptsPerTsa)}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {r.oreb}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.oreb === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['rebound_off'], {
+                                    statLabel: 'Offensiv-Rebounds',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.oreb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.oreb}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {r.dreb}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.dreb === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['rebound_def'], {
+                                    statLabel: 'Defensiv-Rebounds',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.dreb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.dreb}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-slate-200">
                               <button
                                 type="button"
-                                disabled={r.reb === 0}
+                                disabled={!log.game.youtubeVideoId || r.reb === 0}
                                 onClick={() =>
-                                  openGamePlayerClips(log.game, [
-                                    'rebound_off',
-                                    'rebound_def',
-                                  ])
+                                  openGamePlayerClips(
+                                    log.game,
+                                    ['rebound_off', 'rebound_def'],
+                                    { statLabel: 'Rebounds' }
+                                  )
                                 }
                                 className={
-                                  r.reb > 0
-                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                  log.game.youtubeVideoId && r.reb > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
                                     : ''
                                 }
                               >
@@ -1978,11 +2366,15 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
                               <button
                                 type="button"
-                                disabled={r.ast === 0}
-                                onClick={() => openGamePlayerClips(log.game, ['assist'])}
+                                disabled={!log.game.youtubeVideoId || r.ast === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['assist'], {
+                                    statLabel: 'Assists',
+                                  })
+                                }
                                 className={
-                                  r.ast > 0
-                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                  log.game.youtubeVideoId && r.ast > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
                                     : ''
                                 }
                               >
@@ -1990,24 +2382,71 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                               </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                              {r.stl}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.stl === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['steal'], {
+                                    statLabel: 'Steals',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.stl > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.stl}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
-                              {r.blk}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.blk === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['block'], {
+                                    statLabel: 'Blocks',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.blk > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.blk}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-rose-300">
-                              {r.tov}
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || r.tov === 0}
+                                onClick={() =>
+                                  openGamePlayerClips(log.game, ['turnover'], {
+                                    statLabel: 'Turnovers',
+                                  })
+                                }
+                                className={
+                                  log.game.youtubeVideoId && r.tov > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
+                              >
+                                {r.tov}
+                              </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
                               <button
                                 type="button"
-                                disabled={r.pf === 0}
+                                disabled={!log.game.youtubeVideoId || r.pf === 0}
                                 onClick={() =>
-                                  openGamePlayerClips(log.game, ['foul', 'foul_offensive'])
+                                  openGamePlayerClips(log.game, ['foul', 'foul_offensive'], {
+                                    statLabel: 'Fouls',
+                                  })
                                 }
                                 className={
-                                  r.pf > 0
-                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                  log.game.youtubeVideoId && r.pf > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
                                     : ''
                                 }
                               >
@@ -2017,13 +2456,15 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-300">
                               <button
                                 type="button"
-                                disabled={r.fd === 0}
+                                disabled={!log.game.youtubeVideoId || r.fd === 0}
                                 onClick={() =>
-                                  openGamePlayerClips(log.game, ['foul_drawn'])
+                                  openGamePlayerClips(log.game, ['foul_drawn'], {
+                                    statLabel: 'Gezogene Fouls',
+                                  })
                                 }
                                 className={
-                                  r.fd > 0
-                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline'
+                                  log.game.youtubeVideoId && r.fd > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
                                     : ''
                                 }
                               >
@@ -2031,16 +2472,46 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
                               </button>
                             </td>
                             <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-400">
-                              {r.pir}
-                            </td>
-                            {visibleCustomStats.map((cs) => (
-                              <td
-                                key={cs.id}
-                                className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                              <button
+                                type="button"
+                                disabled={!log.game.youtubeVideoId || log.eventCount === 0}
+                                onClick={() => openGamePlayerClips(log.game)}
+                                className={
+                                  log.game.youtubeVideoId && log.eventCount > 0
+                                    ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                    : ''
+                                }
                               >
-                                {r.customCounts[cs.id] || 0}
-                              </td>
-                            ))}
+                                {r.pir}
+                              </button>
+                            </td>
+                            {visibleCustomStats.map((cs) => {
+                              const count = r.customCounts[cs.id] || 0;
+                              return (
+                                <td
+                                  key={cs.id}
+                                  className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300"
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={!log.game.youtubeVideoId || count === 0}
+                                    onClick={() =>
+                                      openGamePlayerClips(log.game, ['custom_stat'], {
+                                        customStatId: cs.id,
+                                        statLabel: cs.label,
+                                      })
+                                    }
+                                    className={
+                                      log.game.youtubeVideoId && count > 0
+                                        ? 'hover:text-orange-400 underline-offset-2 hover:underline cursor-pointer'
+                                        : ''
+                                    }
+                                  >
+                                    {count}
+                                  </button>
+                                </td>
+                              );
+                            })}
                           </>
                         )}
                         <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-300">
@@ -2410,6 +2881,50 @@ export const PlayerProfilePage: React.FC<PlayerProfilePageProps> = ({
         initialIndex={clipModal?.initialIndex || 0}
         playersById={playersById}
         defaultPreRollSec={defaultPreRollSec}
+        isAdmin={isAdmin}
+        customStats={customStats}
+        shotClassifications={shotClassifications}
+        playTags={playTags}
+        turnoverReasons={turnoverReasons}
+        onUpdateEvent={
+          onUpdateEvent
+            ? async (gameId, eventId, updates) => {
+                await onUpdateEvent(gameId, eventId, updates);
+                setClipModal((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        clips: prev.clips.map((c) => ({
+                          ...c,
+                          event:
+                            c.event.id === eventId ? { ...c.event, ...updates } : c.event,
+                          relatedEvents: c.relatedEvents?.map((r) =>
+                            r.id === eventId ? { ...r, ...updates } : r
+                          ),
+                        })),
+                      }
+                    : null
+                );
+              }
+            : undefined
+        }
+        onDeleteEvent={
+          onDeleteEvent
+            ? async (gameId, eventId) => {
+                await onDeleteEvent(gameId, eventId);
+                setClipModal((prev) => {
+                  if (!prev) return null;
+                  const nextClips = prev.clips
+                    .filter((c) => c.event.id !== eventId)
+                    .map((c) => ({
+                      ...c,
+                      relatedEvents: c.relatedEvents?.filter((r) => r.id !== eventId),
+                    }));
+                  return nextClips.length > 0 ? { ...prev, clips: nextClips } : null;
+                });
+              }
+            : undefined
+        }
         onClose={() => setClipModal(null)}
         onOpenInGame={(gameId, timestampSec, eventId) =>
           onOpenGame(gameId, { timestampSec, eventId })
