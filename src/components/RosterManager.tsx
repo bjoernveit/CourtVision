@@ -1039,27 +1039,6 @@ export const RosterManager: React.FC<RosterManagerProps> = ({
                 </button>
               )}
             </div>
-
-            <div className="pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                disabled={seedingDefaults}
-                onClick={async () => {
-                  setSeedingDefaults(true);
-                  try {
-                    await onSeedDefaultShotClassifications();
-                  } finally {
-                    setSeedingDefaults(false);
-                  }
-                }}
-                className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-orange-400" />
-                <span>
-                  {seedingDefaults ? 'Lade Vorlagen...' : 'Standard-Vorlagen hinzufügen'}
-                </span>
-              </button>
-            </div>
           </form>
 
           <div className="lg:col-span-8 space-y-4">

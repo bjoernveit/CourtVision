@@ -51,15 +51,19 @@ export const DEFAULT_PLAY_TAGS: string[] = [
 ];
 
 export const DEFAULT_TURNOVER_REASONS: string[] = [
-  'Fehlpass',
-  'Pass abgefangen / Steal',
-  'Schrittfehler',
-  'Dribbling-Fehler / Ballverlust',
-  'Offensiv-Foul',
-  'Aus / Seitenaus',
-  'Zeitregel (3s/5s/8s/24s)',
-  'Rückspiel',
-  'Fangfehler / Missverständnis',
+  "Fehlpass",
+  "Steal (Pass)",
+  "Steal (Dribbling)",
+  "Schrittfehler",
+  "Dribbling-Fehler",
+  "Offensiv-Foul",
+  "Aus / Seitenaus",
+  "Zeitregel (3s/5s/8s/24s)",
+  "Rückspiel",
+  "Fangfehler / Missverständnis",
+  "3s",
+  "8s",
+  "24s"
 ];
 
 export const DEFAULT_PTS_PER_TSA_THRESHOLDS: [number, number, number] = [0.6, 0.8, 1.0];
